@@ -1,0 +1,125 @@
+name: Build & publish
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+env:
+  ESP32_CORE: "3.3.10"
+  ESP32_INDEX: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+
+jobs:
+  test:
+    name: Host unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run tests
+        run: |
+          g++ -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined \
+            -Ifirmware/OBDGauge -o test_parse tests/test_parse.cpp \
+            firmware/OBDGauge/ElmParse.cpp firmware/OBDGauge/Pids.cpp firmware/OBDGauge/ElmSim.cpp firmware/OBDGauge/Perf.cpp
+          ./test_parse
+
+  build:
+    name: Firmware (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: esp32
+            fqbn: esp32:esp32:esp32:PartitionScheme=huge_app
+          - name: esp32s3
+            fqbn: esp32:esp32:esp32s3:PartitionScheme=huge_app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Cache Arduino core
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-esp32-${{ env.ESP32_CORE }}-v1
+
+      - name: Install ESP32 core + LovyanGFX
+        run: |
+          arduino-cli core update-index --additional-urls "$ESP32_INDEX"
+          arduino-cli core install "esp32:esp32@$ESP32_CORE" --additional-urls "$ESP32_INDEX"
+          arduino-cli lib update-index
+          arduino-cli lib install "LovyanGFX"
+          arduino-cli lib list
+
+      - name: Compile
+        run: |
+          arduino-cli compile --fqbn "${{ matrix.fqbn }}" --warnings default \
+            --export-binaries --output-dir "build/${{ matrix.name }}" firmware/OBDGauge
+          ls -la "build/${{ matrix.name }}"
+          mkdir -p out
+          cp "build/${{ matrix.name }}/OBDGauge.ino.merged.bin" "out/obd-gauge-${{ matrix.name }}.bin"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fw-${{ matrix.name }}
+          path: out/*.bin
+
+  pages:
+    name: Web flasher (GitHub Pages)
+    needs: [test, build]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fw-*
+          merge-multiple: true
+          path: docs/firmware
+
+      - name: Stamp version into the manifest
+        run: |
+          VERSION=$(grep -oP '#define FW_VERSION\s+"\K[^"]+' firmware/OBDGauge/Config.h)
+          sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$VERSION\"/" docs/manifest.json
+          sed -i "s/__VERSION__/$VERSION/g; s/__BUILD__/${GITHUB_SHA::7}/g" docs/index.html
+          ls -la docs docs/firmware
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+  release:
+    name: GitHub release
+    needs: [test, build]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fw-*
+          merge-multiple: true
+          path: fw
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: fw/*.bin
+          generate_release_notes: true
