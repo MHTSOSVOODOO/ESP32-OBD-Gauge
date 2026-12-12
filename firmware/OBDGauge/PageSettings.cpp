@@ -33,8 +33,6 @@ String fit(Gc& g, String s, const lgfx::IFont* font, int maxW) {
     return s + "..";
 }
 
-} // namespace
-
 class SettingsPage : public Page {
     Item _items[MAX_ITEMS];
     int  _n = 0;
@@ -341,5 +339,7 @@ public:
         _scroll = 0;
     }
 };
+
+} // namespace
 
 Page* makeSettingsPage() { return new SettingsPage(); }
