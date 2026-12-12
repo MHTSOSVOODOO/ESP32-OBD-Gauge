@@ -70,10 +70,14 @@ DisplayUnits settingsUnits();
 // Apply what a changed field affects (relink, brightness, reboot flag...).
 void settingsApplyEffect(uint8_t effect);
 bool settingsRebootPending();
+void settingsRequestReboot();
+// Link type straight from NVS (usable before settingsLoad, e.g. at core init).
+uint8_t settingsPeekLink();
 
 // Perf-timer best results (stored separately so a settings reset keeps them).
 void bestsLoad(float* bests, int n);
 void bestsSave(const float* bests, int n);
+void bestsClearAll();
 
 // ── Schema ───────────────────────────────────────────────────────────────
 enum FieldType : uint8_t { F_STR, F_U8, F_U16, F_I16, F_BOOL, F_ENUM, F_CHANNEL, F_VOLT10 };

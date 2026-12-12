@@ -44,22 +44,24 @@ pre{background:#0c0f13;border:1px solid var(--line);border-radius:8px;padding:10
 </main>
 <script>
 const $=s=>document.querySelector(s);let fields=[];
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function j(u,o){const r=await fetch(u,o);return r.json()}
-function post(u,body){return j(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body||''})}
+function post(u,body){return j(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Gauge':'1'},body:body||''})}
 async function loadCfg(){fields=await j('/api/config');let h='',g='';
 for(const f of fields){if(f.group!=g){if(g)h+='</fieldset>';g=f.group;h+=`<fieldset style="border:0;padding:0;margin:0 0 8px"><h2 style="margin-top:12px">${g}</h2>`}
-let inp;if(f.options){inp=`<select name="${f.key}">`+f.options.map((o,i)=>o=='-'?'':`<option value="${i}" ${i==f.value?'selected':''}>${o}</option>`).join('')+'</select>'}
+let inp;if(f.options){inp=`<select name="${f.key}">`+f.options.map((o,i)=>o=='-'?'':`<option value="${i}" ${i==f.value?'selected':''}>${esc(o)}</option>`).join('')+'</select>'}
 else if(f.type=='bool'){inp=`<input type="checkbox" name="${f.key}" ${f.value=='1'?'checked':''}>`}
-else if(f.type=='str'){inp=`<input name="${f.key}" type="${f.secret?'password':'text'}" maxlength="${f.size-1}" value="${(f.value||'').replace(/"/g,'&quot;')}">`}
-else{inp=`<input name="${f.key}" type="number" step="${f.type=='volt'?'0.1':'1'}" min="${f.min}" max="${f.max}" value="${f.value}">`}
-h+=`<div class="row"><label>${f.label}</label>${inp}</div>`}$('#cfg').innerHTML=h+'</fieldset>'}
+else if(f.type=='str'&&f.secret){inp=`<input name="${f.key}" type="password" maxlength="${f.size-1}" placeholder="${f.isset?'(unchanged)':'(not set)'}" autocomplete="new-password">`+(f.min?'':`<label style="flex:0;white-space:nowrap;color:var(--dim)"><input type="checkbox" name="${f.key}__clear" style="width:auto"> clear</label>`)}
+else if(f.type=='str'){inp=`<input name="${f.key}" type="text" maxlength="${f.size-1}" value="${esc(f.value)}">`}
+else{inp=`<input name="${f.key}" type="number" step="${f.type=='volt'?'0.1':'1'}" min="${f.min}" max="${f.max}" value="${esc(f.value)}">`}
+h+=`<div class="row"><label>${esc(f.label)}</label>${inp}</div>`}$('#cfg').innerHTML=h+'</fieldset>'}
 async function save(){const fd=new FormData($('#cfg')),p=new URLSearchParams();
-for(const f of fields){if(f.type=='bool')p.append(f.key,fd.get(f.key)?'1':'0');else p.append(f.key,fd.get(f.key)??'')}
-const r=await post('/api/set',p.toString());$('#msg').textContent=r.ok?(r.reboot?'Saved - reboot to apply':'Saved'):'Error: '+r.errors.join(', ');setTimeout(()=>$('#msg').textContent='',4000)}
+for(const f of fields){if(f.type=='bool')p.append(f.key,fd.get(f.key)?'1':'0');else p.append(f.key,fd.get(f.key)??'');if(fd.get(f.key+'__clear'))p.append(f.key+'__clear','1')}
+const r=await post('/api/set',p.toString());$('#msg').textContent=r.ok?(r.reboot?'Saved - reboot to apply':'Saved'):'Not saved: '+r.errors.join(', ');setTimeout(()=>$('#msg').textContent='',5000);loadCfg()}
 async function live(){try{const d=await j('/api/live');const s=d.status;
-$('#st').innerHTML=`${s.link}: <b>${s.state}</b>${s.rate?` &middot; ${s.rate} PID/s`:''}<br>${s.elm||''} ${s.protocol||''}${s.mil?' <span class=mil>&#9679; MIL</span>':''}`;
-$('#live').innerHTML=d.ch.map(c=>`<div class="tile"><small>${c.name}</small><span>${c.v??'--'}</span><em>${c.u}</em></div>`).join('')}catch(e){$('#st').textContent='offline'}}
-function showDtc(d){$('#dtcmsg').innerHTML=(d.busy?'Working...':d.message||'-')+(d.milKnown?` &middot; MIL ${d.milOn?'<span class=mil>ON</span>':'off'}`:'');
+$('#st').innerHTML=`${esc(s.link)}: <b>${esc(s.state)}</b>${s.rate?` &middot; ${s.rate} PID/s`:''}<br>${esc(s.elm)} ${esc(s.protocol)}${s.mil?' <span class=mil>&#9679; MIL</span>':''}`;
+$('#live').innerHTML=d.ch.map(c=>`<div class="tile"><small>${esc(c.name)}</small><span>${c.v??'--'}</span><em>${esc(c.u)}</em></div>`).join('')}catch(e){$('#st').textContent='offline'}}
+function showDtc(d){$('#dtcmsg').innerHTML=(d.busy?'Working...':esc(d.message||'-'))+(d.milKnown?` &middot; MIL ${d.milOn?'<span class=mil>ON</span>':'off'}`:'');
 $('#codes').innerHTML=d.codes.map(c=>`<span class="${c.k==3?'':'p'}">${c.c} <small>${c.k==3?'stored':c.k==7?'pending':'permanent'}</small></span>`).join('')}
 async function dtc(a){await post('/api/dtc?action='+a);let d;for(let i=0;i<40;i++){await new Promise(r=>setTimeout(r,500));d=await j('/api/dtc');showDtc(d);if(!d.busy)break}}
 async function raw(){const c=$('#cmd').value.trim();if(!c)return;const before=(await j('/api/raw')).seq;await post('/api/raw','cmd='+encodeURIComponent(c));
@@ -89,14 +91,25 @@ static const char* typeName(FieldType t) {
     }
 }
 
+// POSTs must carry our custom header. A form on some other web page can't
+// add one, so this blocks cross-site requests from the phone's browser.
+static bool authorized() {
+    if (s_srv->hasHeader("X-Gauge")) return true;
+    s_srv->send(403, "application/json", "{\"ok\":false,\"error\":\"missing X-Gauge header\"}");
+    return false;
+}
+
 static void handleConfig() {
-    String o = "[";
+    String o;
+    o.reserve(12 * 1024);
+    o = "[";
     for (int i = 0; i < fieldCount(); ++i) {
         const Field& f = fieldAt(i);
         if (i) o += ',';
         o += "{\"key\":\"" + String(f.key) + "\",\"label\":\"" + jsonEscape(f.label) + "\",\"group\":\"" + f.group +
-             "\",\"type\":\"" + typeName(f.type) + "\",\"value\":\"" + jsonEscape(fieldGet(f)) +
-             "\",\"min\":" + (f.type == F_VOLT10 ? String(f.min / 10.0f, 1) : String(f.min)) +
+             "\",\"type\":\"" + typeName(f.type) + "\",\"value\":\"" + (f.secret ? String() : jsonEscape(fieldGet(f))) +
+             "\",\"isset\":" + (fieldGet(f).length() ? "true" : "false") +
+             ",\"min\":" + (f.type == F_VOLT10 ? String(f.min / 10.0f, 1) : String(f.min)) +
              ",\"max\":" + (f.type == F_VOLT10 ? String(f.max / 10.0f, 1) : String(f.max)) +
              ",\"size\":" + f.size + ",\"secret\":" + (f.secret ? "true" : "false");
         if (f.type == F_ENUM || f.type == F_CHANNEL) {
@@ -117,13 +130,20 @@ static void handleConfig() {
 }
 
 static void handleSet() {
+    if (!authorized()) return;
     uint8_t fx = 0;
     String errors;
     for (int i = 0; i < s_srv->args(); ++i) {
         const Field* f = fieldFind(s_srv->argName(i).c_str());
         if (!f) continue;
         String before = fieldGet(*f);
-        if (!fieldSet(*f, s_srv->arg(i))) {
+        String val = s_srv->arg(i);
+        if (f->secret && val.length() == 0) {
+            // Secrets are never sent to the page; empty means "unchanged"
+            // unless the page's "clear" box was ticked.
+            if (s_srv->arg(String(f->key) + "__clear") != "1") continue;
+        }
+        if (!fieldSet(*f, val)) {
             if (errors.length()) errors += "\",\"";
             errors += jsonEscape(f->label);
             continue;
@@ -152,7 +172,7 @@ static void handleLive() {
         ChannelValue v = gLive.get(ch);
         const char* unit; uint8_t dec;
         float d = toDisplay(ch, v.value, u, &unit, &dec);
-        bool ok = v.valid() && millis() - v.stamp < 3000 && !isnan(d);
+        bool ok = liveFresh(v, millis(), 3000) && !isnan(d);
         if (!first) o += ',';
         first = false;
         o += "{\"name\":\"" + String(kChannels[i].name) + "\",\"u\":\"" + unit + "\",\"v\":" +
@@ -177,6 +197,7 @@ static void handleDtcGet() {
 }
 
 static void handleDtcPost() {
+    if (!authorized()) return;
     String a = s_srv->arg("action");
     if (a == "clear") obdClearDtcs(); else obdReadDtcs();
     s_srv->send(200, "application/json", "{\"ok\":true}");
@@ -189,6 +210,7 @@ static void handleRawGet() {
 }
 
 static void handleRawPost() {
+    if (!authorized()) return;
     String c = s_srv->arg("cmd");
     c.trim();
     if (c.length() && c.length() < 40) obdRaw(c.c_str());
@@ -197,6 +219,8 @@ static void handleRawPost() {
 
 void webBegin() {
     s_srv = new WebServer(WEB_PORT);
+    static const char* hdrs[] = {"X-Gauge"};
+    s_srv->collectHeaders(hdrs, 1);
     s_srv->on("/", HTTP_GET, [] { s_srv->send_P(200, "text/html", INDEX_HTML); });
     s_srv->on("/api/config", HTTP_GET, handleConfig);
     s_srv->on("/api/set", HTTP_POST, handleSet);
@@ -206,6 +230,7 @@ void webBegin() {
     s_srv->on("/api/raw", HTTP_GET, handleRawGet);
     s_srv->on("/api/raw", HTTP_POST, handleRawPost);
     s_srv->on("/api/reboot", HTTP_POST, [] {
+        if (!authorized()) return;
         s_srv->send(200, "application/json", "{\"ok\":true}");
         s_rebootAt = true;
         s_rebootTime = millis() + 500;

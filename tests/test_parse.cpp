@@ -173,9 +173,67 @@ static void testPerf() {
     NEAR(p.result(2), 4.0f, 0.15f);
 }
 
+
+// ── Regression tests for the review fixes ─────────────────────────────────
+static void testInterleavedEcus() {
+    // ECM multi-frame with a TCM single frame in between
+    ElmReply r; elmParse("00E\r0:410C1AF80D32\r410D32\r1:057B11400B640F\r2:46AAAAAAAAAAAA\r", r);
+    CHECK(r.status == ElmStatus::Ok && r.count == 2);
+    CHECK(r.msg[0].len == 14);
+    Collected c; elmForEachPid(r, collect, &c);
+    CHECK(c.n == 7);                       // 6 from the ECM + speed from the TCM
+}
+
+static void testStrayContinuation() {
+    // continuation frames without a first frame must not be decoded (0x41 inside data)
+    ElmReply r; elmParse("1:41050B64AAAAAA\r", r);
+    Collected c; elmForEachPid(r, collect, &c);
+    CHECK(c.n == 0);
+    Dtc d[4];
+    elmParse("4101830700\r", r);
+    CHECK(elmParseDtcs(r, 3, true, d, 4) == 0);      // a mode 01 reply is not a DTC list
+    CHECK(!elmHasService(r, 0x43) && elmHasService(r, 0x41));
+}
+
+static void testProtocolWithEcho() {
+    CHECK(elmParseProtocolNumber("ATDPN\rA6\r\r") == 6);
+    CHECK(elmParseProtocolNumber("A8") == 8);
+    CHECK(elmParseProtocolNumber("?\r") == 0);
+    CHECK(elmParseProtocolNumber("STOPPED\r") == 0);
+}
+
+static void testPerfGaps() {
+    PerfTimer p; p.setTargets(false);
+    uint32_t t = 0;
+    for (int i = 0; i < 20; ++i, t += 100) p.feed(0, t);
+    CHECK(p.state() == PerfTimer::READY);
+    // page left for 5 minutes, back while moving: no launch
+    t += 300000; p.feed(60, t);
+    CHECK(p.state() == PerfTimer::WAIT_STOP);
+    CHECK(std::isnan(p.result(0)) && std::isnan(p.best(0)));
+    // proper run interrupted by a 3 s data gap: ends, nothing invented afterwards
+    for (int i = 0; i < 20; ++i) { t += 100; p.feed(0, t); }
+    CHECK(p.state() == PerfTimer::READY);
+    for (int i = 1; i <= 60; ++i) { t += 100; p.feed(i * 1.0f, t); }
+    NEAR(p.result(0), 5.0f, 0.15f);
+    t += 3000; p.feed(110, t);
+    CHECK(p.state() == PerfTimer::DONE);
+    CHECK(std::isnan(p.result(1)));
+    p.abort();
+    CHECK(p.state() == PerfTimer::DONE);
+}
+
+static void testSimShortCommand() {
+    ElmSim sim; char out[128];
+    sim.handle("ATE0", 0, out, sizeof out);
+    sim.handle("1", 0, out, sizeof out);
+    CHECK(strstr(out, "?") != nullptr);
+}
+
 int main() {
     testSingle(); testSearchingAndTwoEcus(); testMultiFrameMultiPid(); testStatuses();
     testSupported(); testDtcs(); testMisc(); testPidDecode(); testSimRoundTrip(); testPerf();
+    testInterleavedEcus(); testStrayContinuation(); testProtocolWithEcho(); testPerfGaps(); testSimShortCommand();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

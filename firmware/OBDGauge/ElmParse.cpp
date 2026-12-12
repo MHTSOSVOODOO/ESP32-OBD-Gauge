@@ -61,7 +61,8 @@ void elmParse(const char* text, ElmReply& out) {
 
         // ISO-TP frame "N:hexbytes" (N = 0..F)
         if (n >= 3 && hexVal(line[0]) >= 0 && line[1] == ':') {
-            if (multiIdx < 0) {              // frame without a length line
+            if (multiIdx < 0 && line[0] != '0') continue;   // orphan continuation frame
+            if (multiIdx < 0) {              // first frame without a length line
                 if (out.count >= ELM_MAX_MSGS) continue;
                 multiIdx = out.count++;
                 multiLen = 0;
@@ -77,9 +78,10 @@ void elmParse(const char* text, ElmReply& out) {
             multiLens[multiIdx] = multiLen;
             continue;
         }
-        // Plain single-frame data line
+        // Plain single-frame data line (possibly another ECU answering while an
+        // ISO-TP message is still being received: keep that message open).
         if ((n % 2) == 0 && allHex(line, n)) {
-            multiIdx = -1;
+            if (multiIdx >= 0 && (multiLen == 0 || out.msg[multiIdx].len >= multiLen)) multiIdx = -1;
             if (out.count >= ELM_MAX_MSGS) continue;
             appendHex(out.msg[out.count++], line, n);
             continue;
@@ -119,11 +121,10 @@ int elmForEachPid(const ElmReply& r, PidCallback cb, void* ctx) {
     int found = 0;
     for (int m = 0; m < r.count; ++m) {
         const ElmMsg& msg = r.msg[m];
-        int i = 0;
-        // find the service byte
-        while (i < msg.len && msg.d[i] != 0x41) ++i;
-        if (i >= msg.len) continue;
-        ++i;
+        // Headers are off, so a reply message starts with the service byte.
+        // (A message that doesn't is a stray continuation frame: skip it.)
+        if (msg.len < 2 || msg.d[0] != 0x41) continue;
+        int i = 1;
         while (i < msg.len) {
             uint8_t pid = msg.d[i];
             if (pid == 0x41) { ++i; continue; }          // a second concatenated reply
@@ -171,10 +172,8 @@ int elmParseDtcs(const ElmReply& r, uint8_t mode, bool isCan, Dtc* out, int cap)
     const uint8_t sid = (uint8_t)(0x40 + mode);
     for (int m = 0; m < r.count; ++m) {
         const ElmMsg& msg = r.msg[m];
-        int i = 0;
-        while (i < msg.len && msg.d[i] != sid) ++i;
-        if (i >= msg.len) continue;
-        ++i;
+        if (msg.len < 1 || msg.d[0] != sid) continue;
+        int i = 1;
         int pairs;
         if (isCan) {
             if (i >= msg.len) continue;
@@ -199,6 +198,12 @@ int elmParseDtcs(const ElmReply& r, uint8_t mode, bool isCan, Dtc* out, int cap)
         }
     }
     return n;
+}
+
+bool elmHasService(const ElmReply& r, uint8_t sid) {
+    for (int m = 0; m < r.count; ++m)
+        if (r.msg[m].len >= 1 && r.msg[m].d[0] == sid) return true;
+    return false;
 }
 
 struct MonCtx { bool hit; bool mil; uint8_t cnt; };
@@ -235,11 +240,22 @@ bool elmParseVoltage(const char* text, float& volts) {
 
 int elmParseProtocolNumber(const char* text) {
     if (!text) return 0;
+    // Take the last non-empty line, so an echoed "ATDPN" is skipped.
+    const char* last = nullptr;
+    const char* p = text;
+    while (*p) {
+        while (*p == '\r' || *p == '\n' || *p == ' ' || *p == '>') ++p;
+        if (!*p) break;
+        last = p;
+        while (*p && *p != '\r' && *p != '\n') ++p;
+    }
+    if (!last) return 0;
     char t[8]; size_t n = 0;
-    for (const char* p = text; *p && n < sizeof(t) - 1; ++p) {
+    for (p = last; *p && *p != '\r' && *p != '\n'; ++p) {
         char c = (char)toupper((unsigned char)*p);
-        if (hexVal(c) >= 0) t[n++] = c;
-        else if (n > 0) break;
+        if (c == ' ' || c == '>') continue;
+        if (hexVal(c) < 0 || n >= sizeof(t) - 1) return 0;
+        t[n++] = c;
     }
     t[n] = 0;
     if (n == 2 && t[0] == 'A') return hexVal(t[1]);   // "A6" = auto, now 6

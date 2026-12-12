@@ -38,8 +38,8 @@ static void printLive() {
         if (!v.valid()) continue;
         const char* unit; uint8_t dec;
         float d = toDisplay(ch, v.value, u, &unit, &dec);
-        Serial.printf("  %-22s %8.*f %s  (age %lu ms)\n", kChannels[i].name, dec, d, unit,
-                      (unsigned long)(millis() - v.stamp));
+        Serial.printf("  %-22s %8.*f %s  (age %ld ms)\n", kChannels[i].name, dec, d, unit,
+                      (long)(int32_t)(millis() - v.stamp));
     }
 }
 

@@ -16,11 +16,14 @@ class PerfTimer {
 public:
     enum State : uint8_t { WAIT_STOP, READY, RUNNING, DONE };
     static const int N = 4;
+    static const uint32_t MAX_GAP_MS = 1500;   // longer sample gaps invalidate a launch/run
 
     PerfTimer();
     void setTargets(bool imperial);
     void reset();                              // back to WAIT_STOP, results cleared
     void feed(float speedKmh, uint32_t ms);
+    // Speed data stopped arriving: end a run without inventing results.
+    void abort();
 
     State state() const { return _state; }
     float result(int i) const { return _res[i]; }           // seconds or NAN

@@ -20,7 +20,7 @@ class LGFX_Gauge : public lgfx::LGFX_Device {
     lgfx::Touch_XPT2046 _touch;
 
 public:
-    LGFX_Gauge(uint8_t panelType, bool invert, bool withTouch) {
+    LGFX_Gauge(uint8_t panelType, bool withTouch) {
         {
             auto cfg = _bus.config();
             cfg.spi_host    = LCD_SPI_HOST;
@@ -49,7 +49,7 @@ public:
             cfg.offset_y        = 0;
             cfg.offset_rotation = 0;
             cfg.readable        = true;
-            cfg.invert          = invert;
+            cfg.invert          = false;     // inversion is applied at runtime (invertDisplay)
             cfg.rgb_order       = false;
             cfg.dlen_16bit      = false;
             cfg.bus_shared      = true;      // touch controller on the same bus

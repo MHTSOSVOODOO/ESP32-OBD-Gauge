@@ -12,6 +12,7 @@
 #include "Display.h"
 #include "Pids.h"
 #include "LiveData.h"
+#include "Obd.h"
 
 // ── Colours (RGB565) ──────────────────────────────────────────────────────
 constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
@@ -116,6 +117,8 @@ public:
     virtual bool  onTouch(const TouchEvt& e) { return false; }
     virtual void  onButtonLong() {}
     virtual bool  capturesVerticalDrag() { return false; }
+    virtual bool  modal() { return false; }      // a dialog is open: no page switching
+    virtual bool  onBack() { return false; }     // BOOT short press; true = handled
 };
 
 // ── Shared helpers (Pages.cpp) ────────────────────────────────────────────
@@ -129,6 +132,11 @@ void drawTile(Gc& g, int x, int y, int w, int h, Channel ch, bool showMinMax);
 
 // Page factory and globals provided by Ui.cpp
 extern LGFX_Gauge* gLcd;
+// Values and status as of the start of the current frame. Every strip of a
+// frame draws from this one snapshot, so nothing tears across strips.
+const ChannelValue& uiValue(Channel ch);
+const ObdStatus&    uiStatus();
+bool     uiFresh(Channel ch, uint32_t maxAgeMs);
 uint32_t uiNow();
 bool     uiBlink(uint16_t periodMs);       // square wave for flashing things
 void     uiRequestRedraw();

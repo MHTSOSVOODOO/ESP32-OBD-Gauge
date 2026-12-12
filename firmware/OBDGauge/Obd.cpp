@@ -3,11 +3,13 @@
 #include "Settings.h"
 #include "LiveData.h"
 #include "Transport.h"
+#include "Net.h"
 
 namespace {
 
 enum CmdType : uint8_t { CMD_DTC_READ, CMD_DTC_CLEAR, CMD_RAW };
 struct Cmd { CmdType type; char text[48]; };
+enum CmdResult : uint8_t { CR_OK, CR_TIMEOUT, CR_STOPPED, CR_NOLINK };
 
 QueueHandle_t     s_queue = nullptr;
 SemaphoreHandle_t s_lock = nullptr;
@@ -22,17 +24,21 @@ volatile bool s_perf = false;
 volatile bool s_relink = false;
 
 Transport* s_link = nullptr;
+uint8_t  s_bootLink = LINK_WIFI;   // Bluetooth on/off can only change with a reboot
 uint8_t  s_supported[32];
-bool     s_supportedKnown = false;
+volatile bool s_supportedKnown = false;
 uint8_t  s_miss[CH_COUNT];
 uint32_t s_lastPoll[CH_COUNT];
 bool     s_isCan = false, s_multiOk = false, s_countOk = false;
-uint8_t  s_multiFail = 0;
+uint8_t  s_ecuCount = 1;           // ECUs that answered 0100 -> "expected responses" digit
+uint8_t  s_multiFail = 0, s_countStrikes = 0, s_silent = 0;
 int      s_timeouts = 0;
+uint32_t s_lastGood = 0;           // last time any PID decoded
+uint32_t s_missClearAt = 0;
 uint32_t s_rateCount = 0, s_rateT0 = 0;
 uint32_t s_lastMon = 0, s_lastRv = 0;
 char     s_buf[1024];
-ElmReply s_reply;              // big; keep it off the task stack
+ElmReply s_reply;                  // big; keep it off the task stack
 
 struct Lock {
     Lock()  { xSemaphoreTake(s_lock, portMAX_DELAY); }
@@ -48,11 +54,34 @@ void setState(ObdState st, const char* err = nullptr) {
 
 ObdState curState() { Lock l; return s_status.state; }
 
+// Read and discard until the line has been quiet for quietMs (max maxMs).
+void drainQuiet(uint32_t quietMs, uint32_t maxMs) {
+    uint32_t t0 = millis(), last = millis();
+    while (millis() - t0 < maxMs && s_link && s_link->connected()) {
+        if (s_link->available() > 0) { s_link->read(); last = millis(); continue; }
+        if (millis() - last >= quietMs) return;
+        vTaskDelay(1);
+    }
+}
+
+// After a timeout or an interrupted command: wait for the adapter's '>'
+// prompt (it may still be busy), then for silence, so the next command is
+// not swallowed as an "interrupt" character and replies stay in step.
+void resync() {
+    uint32_t t0 = millis();
+    while (millis() - t0 < 2500 && s_link && s_link->connected()) {
+        if (s_link->available() > 0) {
+            if (s_link->read() == '>') break;
+        } else vTaskDelay(1);
+    }
+    drainQuiet(60, 400);
+}
+
 // Send one command and collect the reply up to the '>' prompt.
-bool elmCmd(const char* cmd, uint32_t timeoutMs) {
+CmdResult elmTx(const char* cmd, uint32_t timeoutMs) {
     s_buf[0] = 0;
-    if (!s_link || !s_link->connected()) return false;
-    while (s_link->available() > 0) s_link->read();      // drop stale bytes
+    if (!s_link || !s_link->connected()) return CR_NOLINK;
+    if (s_link->available() > 0) drainQuiet(15, 150);    // stray bytes from a late reply
     s_link->write((const uint8_t*)cmd, strlen(cmd));
     s_link->write((const uint8_t*)"\r", 1);
     size_t n = 0;
@@ -67,37 +96,58 @@ bool elmCmd(const char* cmd, uint32_t timeoutMs) {
         while (a-- > 0) {
             int c = s_link->read();
             if (c < 0) break;
-            if (c == '>') { s_buf[n] = 0; return true; }
+            if (c == '>') {
+                s_buf[n] = 0;
+                if (strstr(s_buf, "STOPPED")) { drainQuiet(60, 400); return CR_STOPPED; }
+                return CR_OK;
+            }
             if (c != 0 && n < sizeof(s_buf) - 1) s_buf[n++] = (char)c;
         }
     }
     s_buf[n] = 0;
-    return false;
+    resync();
+    return CR_TIMEOUT;
 }
+
+bool elmCmd(const char* cmd, uint32_t timeoutMs) { return elmTx(cmd, timeoutMs) == CR_OK; }
 
 bool replyHasOk() { return strstr(s_buf, "OK") != nullptr; }
 
 void closeLink() {
+    s_supportedKnown = false;
     if (s_link) {
         s_link->disconnect();
         delete s_link;
         s_link = nullptr;
     }
-    s_supportedKnown = false;
 }
+
+void processCommands();
 
 void waitRetry() {
     uint32_t t0 = millis();
-    while (millis() - t0 < ELM_RETRY_MS && !s_relink) vTaskDelay(pdMS_TO_TICKS(50));
+    uint32_t wait = ELM_RETRY_MS;
+    // Retrying a Wi-Fi join makes the radio leave the hotspot's channel; back
+    // off while a phone is connected to the setup hotspot.
+    if (gSettings.link == LINK_WIFI && netApClients() > 0) wait = 20000;
+    while (millis() - t0 < wait && !s_relink) {
+        processCommands();
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
 }
 
 bool elmInit() {
+    drainQuiet(50, 500);
     bool ok = false;
-    for (int i = 0; i < 2 && !ok; ++i) ok = elmCmd("ATZ", ELM_RESET_TIMEOUT_MS);
-    if (!ok && !elmCmd("ATI", ELM_CMD_TIMEOUT_MS)) return false;
+    for (int i = 0; i < 2 && !ok; ++i) ok = elmCmd("ATZ", ELM_RESET_TIMEOUT_MS) && strstr(s_buf, "ELM");
+    if (!ok) {
+        vTaskDelay(pdMS_TO_TICKS(300));
+        if (!elmCmd("ATI", ELM_CMD_TIMEOUT_MS)) return false;
+    }
     char ver[24];
     if (elmParseVersion(s_buf, ver, sizeof ver)) { Lock l; strlcpy(s_status.elm, ver, sizeof s_status.elm); }
     vTaskDelay(pdMS_TO_TICKS(200));
+    drainQuiet(30, 300);
 
     const char* must[] = {"ATE0", "ATL0", "ATS0", "ATH0"};
     for (const char* c : must) {
@@ -106,8 +156,10 @@ bool elmInit() {
     // Optional: not every clone knows these; ignore '?'.
     elmCmd("ATCAF1", ELM_CMD_TIMEOUT_MS);
     elmCmd(gSettings.fastPoll ? "ATAT2" : "ATAT1", ELM_CMD_TIMEOUT_MS);
+    // ATSP writes the adapter's EEPROM; for a fixed protocol use "try protocol".
     char sp[8];
-    snprintf(sp, sizeof sp, "ATSP%X", gSettings.protocol);
+    if (gSettings.protocol == 0) strlcpy(sp, "ATSP0", sizeof sp);
+    else snprintf(sp, sizeof sp, "ATTP%X", gSettings.protocol);
     if (!elmCmd(sp, ELM_CMD_TIMEOUT_MS) || !replyHasOk()) return false;
     return true;
 }
@@ -122,10 +174,12 @@ void readRange(uint8_t base) {
 }
 
 bool ecuConnect() {
-    memset(s_supported, 0, sizeof s_supported);
     s_supportedKnown = false;
-    if (!elmCmd("0100", ELM_SEARCH_TIMEOUT_MS)) {
-        setState(OBD_NO_ECU, "No reply to 0100");
+    memset(s_supported, 0, sizeof s_supported);
+    elmCmd("ATE0", ELM_CMD_TIMEOUT_MS);            // in case the adapter reset itself
+    CmdResult cr = elmTx("0100", ELM_SEARCH_TIMEOUT_MS);
+    if (cr != CR_OK) {
+        setState(OBD_NO_ECU, cr == CR_NOLINK ? "Link lost" : "No reply to 0100");
         return false;
     }
     elmParse(s_buf, s_reply);
@@ -135,15 +189,24 @@ bool ecuConnect() {
         setState(OBD_NO_ECU, e);
         return false;
     }
+    int ecus = 0;
+    for (int i = 0; i < s_reply.count; ++i)
+        if (s_reply.msg[i].len >= 2 && s_reply.msg[i].d[0] == 0x41 && s_reply.msg[i].d[1] == 0x00) ++ecus;
+    s_ecuCount = (uint8_t)(ecus < 1 ? 1 : ecus > 9 ? 9 : ecus);
+
     if (pidSupported(s_supported, 0x20)) readRange(0x20);
     if (pidSupported(s_supported, 0x40)) readRange(0x40);
     int proto = 0;
     if (elmCmd("ATDPN", ELM_CMD_TIMEOUT_MS)) proto = elmParseProtocolNumber(s_buf);
+    if (proto == 0 && elmCmd("ATDP", ELM_CMD_TIMEOUT_MS) &&
+        (strstr(s_buf, "15765") || strstr(s_buf, "CAN"))) proto = 6;   // CAN, exact variant unknown
     s_isCan = elmProtocolIsCan(proto);
     s_multiOk = s_isCan && gSettings.fastPoll;
     s_countOk = gSettings.fastPoll;
-    s_multiFail = 0;
+    s_multiFail = s_countStrikes = s_silent = 0;
     s_timeouts = 0;
+    s_lastGood = millis();
+    s_missClearAt = millis() + 60000;
     memset(s_miss, 0, sizeof s_miss);
     memset(s_lastPoll, 0, sizeof s_lastPoll);
     s_supportedKnown = true;
@@ -157,7 +220,7 @@ bool ecuConnect() {
 }
 
 uint32_t intervalFor(Channel ch) {
-    if (s_perf) return 0;
+    if (s_perf && (ch == CH_SPEED || ch == CH_RPM)) return 0;
     switch (kChannels[ch].poll) {
         case POLL_FAST: return 0;
         case POLL_MED:  return 250;
@@ -172,12 +235,18 @@ bool pollable(Channel ch) {
     return s_miss[ch] < 5;
 }
 
-struct DecodeCtx { ChannelMask got; int n; uint32_t now; };
+// Fuel trims 06-09 may come back in a 2-byte (bank 1 + bank 3) form, which
+// would throw off the parsing of anything after them in a multi-PID reply.
+bool variableLength(uint8_t pid) { return pid >= 0x06 && pid <= 0x09; }
+
+struct DecodeCtx { ChannelMask req; ChannelMask got; int n; uint32_t now; };
 
 void onPid(uint8_t pid, const uint8_t* d, void* vp) {
     DecodeCtx* c = (DecodeCtx*)vp;
     Channel ch = pidToChannel(pid);
     if (ch == CH_COUNT) return;
+    if (!(c->req & chBit(ch))) return;           // not what we asked for: stale/misaligned reply
+    if (c->got & chBit(ch)) return;              // second ECU repeating the same PID
     float v;
     if (!pidDecode(pid, d, v)) return;
     gLive.set(ch, v, c->now);
@@ -185,10 +254,14 @@ void onPid(uint8_t pid, const uint8_t* d, void* vp) {
     c->n++;
 }
 
+bool recent(const ChannelValue& v, uint32_t now, uint32_t ms) {
+    return v.valid() && (int32_t)(now - v.stamp) < (int32_t)ms;
+}
+
 void derive(uint32_t now, ChannelMask want) {
     if (want & chBit(CH_BOOST)) {
         ChannelValue map = gLive.get(CH_MAP);
-        if (map.valid() && now - map.stamp < 1000) {
+        if (recent(map, now, 1000)) {
             ChannelValue baro = gLive.get(CH_BARO);
             float b = baro.valid() ? baro.value : 101.3f;
             gLive.set(CH_BOOST, map.value - b, now);
@@ -197,11 +270,11 @@ void derive(uint32_t now, ChannelMask want) {
     bool rateFromPid = pidSupported(s_supported, 0x5E) && s_miss[CH_FUEL_RATE] < 5;
     if ((want & chBit(CH_FUEL_RATE)) && !rateFromPid) {
         ChannelValue maf = gLive.get(CH_MAF);
-        if (maf.valid() && now - maf.stamp < 1500) gLive.set(CH_FUEL_RATE, fuelRateFromMaf(maf.value), now);
+        if (recent(maf, now, 1500)) gLive.set(CH_FUEL_RATE, fuelRateFromMaf(maf.value), now);
     }
     if (want & chBit(CH_ECONOMY)) {
         ChannelValue fr = gLive.get(CH_FUEL_RATE), sp = gLive.get(CH_SPEED);
-        if (fr.valid() && sp.valid() && now - fr.stamp < 2000 && now - sp.stamp < 2000)
+        if (recent(fr, now, 2000) && recent(sp, now, 2000))
             gLive.set(CH_ECONOMY, economyL100(fr.value, sp.value), now);
     }
 }
@@ -215,20 +288,36 @@ void onTimeout() {
 
 void pollOnce() {
     const uint32_t now = millis();
-    ChannelMask want = s_perf ? (chBit(CH_SPEED) | chBit(CH_RPM)) : expandDependencies(s_wanted);
+    ChannelMask want;
+    if (s_perf) {
+        // Speed as fast as possible; keep the alarm channels alive slowly.
+        want = chBit(CH_SPEED) | chBit(CH_RPM) | chBit(CH_COOLANT) | chBit(CH_OIL_TEMP) | chBit(CH_BATTERY);
+    } else {
+        ChannelMask direct = s_wanted;
+        want = expandDependencies(direct);
+        // MAF is only needed for fuel rate when the car lacks PID 5E.
+        if (!(direct & chBit(CH_MAF)) && pidSupported(s_supported, 0x5E) && s_miss[CH_FUEL_RATE] < 5)
+            want &= ~chBit(CH_MAF);
+    }
+
+    // Give channels the car refused another chance now and then.
+    if ((int32_t)(now - s_missClearAt) >= 0) { memset(s_miss, 0, sizeof s_miss); s_missClearAt = now + 60000; }
 
     // Battery voltage straight from the adapter, once a second.
     if ((want & chBit(CH_BATTERY)) && now - s_lastRv >= 1000) {
         s_lastRv = now;
-        if (!elmCmd("ATRV", ELM_CMD_TIMEOUT_MS)) { onTimeout(); return; }
+        CmdResult cr = elmTx("ATRV", ELM_CMD_TIMEOUT_MS);
+        if (cr == CR_TIMEOUT || cr == CR_NOLINK) { onTimeout(); return; }
         float v;
-        if (elmParseVoltage(s_buf, v)) gLive.set(CH_BATTERY, v, millis());
+        if (cr == CR_OK && elmParseVoltage(s_buf, v)) gLive.set(CH_BATTERY, v, millis());
         return;
     }
     // MIL + DTC count every 10 s.
     if (!s_perf && now - s_lastMon >= 10000) {
         s_lastMon = now;
-        if (!elmCmd("0101", ELM_CMD_TIMEOUT_MS)) { onTimeout(); return; }
+        CmdResult cr = elmTx("0101", ELM_CMD_TIMEOUT_MS);
+        if (cr == CR_TIMEOUT || cr == CR_NOLINK) { onTimeout(); return; }
+        if (cr != CR_OK) return;
         elmParse(s_buf, s_reply);
         bool mil; uint8_t cnt;
         if (elmParseMonitorStatus(s_reply, mil, cnt)) {
@@ -238,7 +327,8 @@ void pollOnce() {
         return;
     }
 
-    // Pick the most overdue channels (up to 6 per request on CAN).
+    // Pick the most overdue channels (up to 6 per request on CAN). At most one
+    // variable-length fuel-trim PID per batch, and it goes last.
     const int maxBatch = s_multiOk ? 6 : 1;
     Channel pick[6]; int32_t score[6]; int n = 0;
     for (int i = 0; i < CH_COUNT; ++i) {
@@ -246,39 +336,86 @@ void pollOnce() {
         if (!(want & chBit(ch)) || !pollable(ch)) continue;
         int32_t over = (int32_t)(now - s_lastPoll[ch]) - (int32_t)intervalFor(ch);
         if (over < 0) continue;
+        if (maxBatch > 1 && variableLength(kChannels[ch].pid)) {
+            int k = 0;
+            while (k < n && !variableLength(kChannels[pick[k]].pid)) ++k;
+            if (k < n) {                                   // already have one: keep the more overdue
+                if (over > score[k]) { pick[k] = ch; score[k] = over; }
+                continue;
+            }
+        }
         if (n < maxBatch) { pick[n] = ch; score[n] = over; ++n; continue; }
         int worst = 0;
         for (int k = 1; k < n; ++k) if (score[k] < score[worst]) worst = k;
-        if (over > score[worst]) { pick[worst] = ch; score[worst] = over; }
+        if (over > score[worst]) {
+            if (variableLength(kChannels[ch].pid)) {       // don't end up with two of them
+                bool have = false;
+                for (int k = 0; k < n; ++k) if (k != worst && variableLength(kChannels[pick[k]].pid)) have = true;
+                if (have) continue;
+            }
+            pick[worst] = ch; score[worst] = over;
+        }
     }
     if (n == 0) { vTaskDelay(pdMS_TO_TICKS(4)); return; }
+    for (int k = 0; k < n - 1; ++k) {                       // move the fuel trim to the end
+        if (variableLength(kChannels[pick[k]].pid)) {
+            Channel t = pick[k]; pick[k] = pick[n - 1]; pick[n - 1] = t;
+            break;
+        }
+    }
 
     char req[24] = "01";
+    ChannelMask reqMask = 0;
     for (int k = 0; k < n; ++k) {
         char h[3];
         snprintf(h, sizeof h, "%02X", kChannels[pick[k]].pid);
         strlcat(req, h, sizeof req);
+        reqMask |= chBit(pick[k]);
     }
-    if (s_countOk) strlcat(req, "1", sizeof req);
+    if (s_countOk) {
+        char h[2] = {(char)('0' + s_ecuCount), 0};
+        strlcat(req, h, sizeof req);
+    }
 
-    if (!elmCmd(req, ELM_CMD_TIMEOUT_MS)) { onTimeout(); return; }
+    CmdResult cr = elmTx(req, ELM_CMD_TIMEOUT_MS);
+    for (int k = 0; k < n; ++k) s_lastPoll[pick[k]] = now;
+    if (cr == CR_TIMEOUT || cr == CR_NOLINK) { onTimeout(); return; }
+    if (cr == CR_STOPPED) return;
     s_timeouts = 0;
     elmParse(s_buf, s_reply);
 
-    if (s_reply.status == ElmStatus::Unknown && s_countOk) { s_countOk = false; return; }
+    if (s_reply.status == ElmStatus::Unknown && s_countOk) {
+        if (++s_countStrikes >= 3) s_countOk = false;          // adapter doesn't know the digit
+        return;
+    }
     if (s_reply.status == ElmStatus::Unable) { setState(OBD_SEARCHING, "Car stopped answering"); return; }
 
-    DecodeCtx ctx{0, 0, millis()};
+    DecodeCtx ctx{reqMask, 0, 0, millis()};
     elmForEachPid(s_reply, onPid, &ctx);
-    for (int k = 0; k < n; ++k) s_lastPoll[pick[k]] = now;
 
-    const bool multiBroken = (n > 1 && ctx.n <= 1);
+    if (ctx.n == 0) {
+        // Nothing usable. Unless the car answered other requests just now,
+        // assume it went quiet (key off, cranking) rather than blaming PIDs.
+        if ((int32_t)(ctx.now - s_lastGood) > 2000) {
+            if (++s_silent >= 8 && (int32_t)(ctx.now - s_lastGood) > 5000) {
+                setState(OBD_SEARCHING, "Car stopped answering");
+                return;
+            }
+            return;
+        }
+        if (s_reply.status == ElmStatus::NoData && n == 1 && s_miss[pick[0]] < 255) s_miss[pick[0]]++;
+        return;
+    }
+    s_silent = 0;
+    s_lastGood = ctx.now;
+    if (s_countOk) s_countStrikes = 0;
+
     if (n > 1) {
-        if (multiBroken) {
+        if (ctx.n == 1) {                                       // ECU only answered the first PID
             if (++s_multiFail >= 3) { s_multiOk = false; Lock l; s_status.multiPid = false; }
         } else s_multiFail = 0;
     }
-    if (!multiBroken) {
+    if (!(n > 1 && ctx.n == 1)) {
         for (int k = 0; k < n; ++k) {
             if (ctx.got & chBit(pick[k])) s_miss[pick[k]] = 0;
             else if (s_miss[pick[k]] < 255) s_miss[pick[k]]++;
@@ -288,9 +425,10 @@ void pollOnce() {
     derive(ctx.now, want);
 }
 
-void storeRaw(const char* cmd, bool ok) {
+void storeRaw(const char* cmd, const char* note) {
     String r = String("> ") + cmd + "\n";
-    String body = ok ? String(s_buf) : String(s_buf) + "\n(timeout)";
+    String body = String(s_buf);
+    if (note) body += String("\n") + note;
     body.replace("\r", "\n");
     while (body.indexOf("\n\n") >= 0) body.replace("\n\n", "\n");
     body.trim();
@@ -301,32 +439,35 @@ void storeRaw(const char* cmd, bool ok) {
     ++s_rawSeq;
 }
 
-void doDtcRead() {
-    static DtcReport rep;
-    rep = DtcReport();
-    ObdState st = curState();
-    if (st != OBD_RUNNING) {
-        strlcpy(rep.message, "No connection to the car", sizeof rep.message);
-    } else {
-        if (elmCmd("0101", 3000)) {
-            elmParse(s_buf, s_reply);
-            bool mil; uint8_t cnt;
-            if (elmParseMonitorStatus(s_reply, mil, cnt)) { rep.milKnown = true; rep.milOn = mil; rep.milCount = cnt; }
-        }
-        const uint8_t modes[] = {0x03, 0x07, 0x0A};
-        for (uint8_t m : modes) {
-            char req[4];
-            snprintf(req, sizeof req, "%02X", m);
-            if (!elmCmd(req, 6000)) continue;
-            elmParse(s_buf, s_reply);
-            if (m == 0x03 && (s_reply.status == ElmStatus::Ok || s_reply.status == ElmStatus::NoData)) rep.ok = true;
-            rep.count += elmParseDtcs(s_reply, m, s_isCan, rep.codes + rep.count, MAX_DTCS - rep.count);
-        }
-        if (!rep.ok) strlcpy(rep.message, "Could not read codes", sizeof rep.message);
-        else if (rep.count == 0) strlcpy(rep.message, "No trouble codes", sizeof rep.message);
-        else snprintf(rep.message, sizeof rep.message, "%d code%s", rep.count, rep.count == 1 ? "" : "s");
-        if (rep.milKnown) { Lock l; s_status.milKnown = true; s_status.milOn = rep.milOn; s_status.dtcCount = rep.milCount; }
+// AT commands that only read something and leave the adapter setup alone.
+bool harmlessAt(const char* c) {
+    static const char* ok[] = {"ATI", "ATRV", "ATDP", "ATDPN", "AT@1", "AT@2", "ATIGN", "ATCS", "ATPPS"};
+    for (const char* o : ok) if (!strcasecmp(c, o)) return true;
+    return false;
+}
+
+void doRaw(const char* cmd) {
+    char c[48]; size_t n = 0;                   // strip spaces: "at rv" -> "ATRV"
+    for (const char* p = cmd; *p && n < sizeof(c) - 1; ++p) if (*p != ' ') c[n++] = (char)toupper((unsigned char)*p);
+    c[n] = 0;
+    if (!n) return;
+    if (!strcmp(c, "ATMA") || !strncmp(c, "ATMR", 4) || !strncmp(c, "ATMT", 4)) {
+        strlcpy(s_buf, "", sizeof s_buf);
+        storeRaw(cmd, "(monitor commands are not allowed here: they never return)");
+        return;
     }
+    CmdResult cr = elmTx(cmd, 5000);
+    if (cr == CR_NOLINK) strlcpy(s_buf, "", sizeof s_buf);
+    storeRaw(cmd, cr == CR_NOLINK ? "(no adapter link)" : cr == CR_TIMEOUT ? "(timeout)" : nullptr);
+    // A setup-changing AT command (ATZ, ATH1, ATE1, ATSP...) breaks what the
+    // poller relies on: initialise the adapter again.
+    if (cr != CR_NOLINK && !strncmp(c, "AT", 2) && !harmlessAt(c)) {
+        ObdState st = curState();
+        if (st == OBD_SEARCHING || st == OBD_NO_ECU || st == OBD_RUNNING) setState(OBD_INIT, "Re-initialising after raw AT command");
+    }
+}
+
+void finishDtc(DtcReport& rep) {
     Lock l;
     uint32_t seq = s_dtc.seq;
     s_dtc = rep;
@@ -334,17 +475,47 @@ void doDtcRead() {
     s_dtc.busy = false;
 }
 
+void doDtcRead() {
+    static DtcReport rep;
+    rep = DtcReport();
+    ObdState st = curState();
+    if (st != OBD_RUNNING || !s_link) {
+        strlcpy(rep.message, "No connection to the car", sizeof rep.message);
+        finishDtc(rep);
+        return;
+    }
+    if (elmCmd("0101", 3000)) {
+        elmParse(s_buf, s_reply);
+        bool mil; uint8_t cnt;
+        if (elmParseMonitorStatus(s_reply, mil, cnt)) { rep.milKnown = true; rep.milOn = mil; rep.milCount = cnt; }
+    }
+    const uint8_t modes[] = {0x03, 0x07, 0x0A};
+    for (uint8_t m : modes) {
+        char req[4];
+        snprintf(req, sizeof req, "%02X", m);
+        if (!elmCmd(req, 6000)) continue;
+        elmParse(s_buf, s_reply);
+        if (m == 0x03 && (elmHasService(s_reply, 0x43) || s_reply.status == ElmStatus::NoData)) rep.ok = true;
+        rep.count += elmParseDtcs(s_reply, m, s_isCan, rep.codes + rep.count, MAX_DTCS - rep.count);
+    }
+    if (!rep.ok) strlcpy(rep.message, "Could not read codes", sizeof rep.message);
+    else if (rep.count == 0) strlcpy(rep.message, "No trouble codes", sizeof rep.message);
+    else snprintf(rep.message, sizeof rep.message, "%d code%s", rep.count, rep.count == 1 ? "" : "s");
+    if (rep.milKnown) { Lock l; s_status.milKnown = true; s_status.milOn = rep.milOn; s_status.dtcCount = rep.milCount; }
+    finishDtc(rep);
+}
+
 void doDtcClear() {
-    if (curState() != OBD_RUNNING) {
-        Lock l; strlcpy(s_dtc.message, "No connection to the car", sizeof s_dtc.message);
-        s_dtc.busy = false; s_dtc.seq++;
+    if (curState() != OBD_RUNNING || !s_link) {
+        static DtcReport rep;
+        rep = DtcReport();
+        strlcpy(rep.message, "No connection to the car", sizeof rep.message);
+        finishDtc(rep);
         return;
     }
     bool ok = elmCmd("04", 8000);
-    elmParse(s_buf, s_reply);
     bool acked = false;
-    for (int i = 0; i < s_reply.count; ++i)
-        for (int k = 0; k < s_reply.msg[i].len; ++k) if (s_reply.msg[i].d[k] == 0x44) acked = true;
+    if (ok) { elmParse(s_buf, s_reply); acked = elmHasService(s_reply, 0x44); }
     doDtcRead();
     Lock l;
     if (!ok || !acked) strlcpy(s_dtc.message, "Clear refused (engine running?)", sizeof s_dtc.message);
@@ -355,16 +526,23 @@ void processCommands() {
     Cmd c;
     while (xQueueReceive(s_queue, &c, 0) == pdTRUE) {
         switch (c.type) {
-            case CMD_RAW: {
-                bool ok = s_link && s_link->connected() && elmCmd(c.text, 5000);
-                if (!s_link || !s_link->connected()) strlcpy(s_buf, "link down", sizeof s_buf);
-                storeRaw(c.text, ok);
-                break;
-            }
-            case CMD_DTC_READ:  doDtcRead();  break;
-            case CMD_DTC_CLEAR: doDtcClear(); break;
+            case CMD_RAW:       doRaw(c.text); break;
+            case CMD_DTC_READ:  doDtcRead();   break;
+            case CMD_DTC_CLEAR: doDtcClear();  break;
         }
     }
+}
+
+// Bluetooth Classic can only be switched on or off with a reboot (its memory
+// is released at boot when it isn't used, and running it next to a Wi-Fi
+// station with power saving off is not allowed).
+uint8_t usableLink(uint8_t current) {
+    uint8_t want = gSettings.link;
+    if ((want == LINK_BT) != (s_bootLink == LINK_BT)) {
+        settingsRequestReboot();
+        return current != 0xFF ? current : s_bootLink;
+    }
+    return want;
 }
 
 void obdTask(void*) {
@@ -373,19 +551,23 @@ void obdTask(void*) {
         if (s_relink) {
             s_relink = false;
             closeLink();
-            curLink = 0xFF;
         }
-        if (!s_link || curLink != gSettings.link) {
-            closeLink();
-            curLink = gSettings.link;
+        // The link type is picked up when (re)linking only, so stepping
+        // through options in the settings editor doesn't churn connections.
+        if (!s_link) {
+            curLink = usableLink(curLink);
             s_link = transportCreate(curLink);
             Lock l;
+            char lastErr[sizeof s_status.error];
+            strlcpy(lastErr, s_status.error, sizeof lastErr);
             s_status = ObdStatus();
+            strlcpy(s_status.error, lastErr, sizeof s_status.error);
             strlcpy(s_status.link, s_link->name(), sizeof s_status.link);
             strlcpy(s_status.detail, s_link->detail().c_str(), sizeof s_status.detail);
             s_status.state = OBD_LINKING;
         }
 
+        processCommands();
         switch (curState()) {
             case OBD_LINKING:
             case OBD_LINK_FAIL:
@@ -409,7 +591,6 @@ void obdTask(void*) {
 
             case OBD_SEARCHING:
             case OBD_NO_ECU:
-                processCommands();
                 if (!s_link->connected()) { setState(OBD_LINK_FAIL, "Link lost"); break; }
                 if (ecuConnect()) {
                     setState(OBD_RUNNING);
@@ -423,13 +604,11 @@ void obdTask(void*) {
                 break;
 
             case OBD_RUNNING:
-                processCommands();
-                if (!s_link) break;
                 pollOnce();
                 if (s_link && !s_link->connected()) setState(OBD_LINK_FAIL, "Link lost");
                 break;
         }
-        if (!s_link) { setState(OBD_LINK_FAIL); }
+        if (!s_link) setState(OBD_LINK_FAIL);
 
         uint32_t now = millis();
         if (now - s_rateT0 >= 1000) {
@@ -445,6 +624,7 @@ void obdTask(void*) {
 } // namespace
 
 void obdBegin() {
+    s_bootLink = gSettings.link;
     s_lock = xSemaphoreCreateMutex();
     s_queue = xQueueCreate(6, sizeof(Cmd));
 #if CONFIG_FREERTOS_UNICORE
@@ -488,15 +668,25 @@ bool obdChannelSupported(Channel ch) {
     }
 }
 
-static void enqueue(CmdType t, const char* text = "") {
+static bool enqueue(CmdType t, const char* text = "") {
     Cmd c;
     c.type = t;
     strlcpy(c.text, text, sizeof c.text);
-    xQueueSend(s_queue, &c, 0);
+    return xQueueSend(s_queue, &c, 0) == pdTRUE;
 }
 
-void obdReadDtcs()  { { Lock l; s_dtc.busy = true; } enqueue(CMD_DTC_READ); }
-void obdClearDtcs() { { Lock l; s_dtc.busy = true; } enqueue(CMD_DTC_CLEAR); }
+static void dtcRequest(CmdType t) {
+    { Lock l; if (s_dtc.busy) return; s_dtc.busy = true; }
+    if (!enqueue(t)) {
+        Lock l;
+        s_dtc.busy = false;
+        strlcpy(s_dtc.message, "Busy - try again", sizeof s_dtc.message);
+        s_dtc.seq++;
+    }
+}
+
+void obdReadDtcs()  { dtcRequest(CMD_DTC_READ); }
+void obdClearDtcs() { dtcRequest(CMD_DTC_CLEAR); }
 void obdDtcReport(DtcReport& out) { Lock l; out = s_dtc; }
 void obdRaw(const char* cmd) { enqueue(CMD_RAW, cmd); }
 

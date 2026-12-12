@@ -13,12 +13,19 @@ public:
     const char* name() const override { return "Wi-Fi"; }
 
     bool connect(uint32_t timeoutMs) override {
-        if (!netJoin(gSettings.wifiSsid, gSettings.wifiPass, timeoutMs)) {
+        // Copy the settings first: the web page / console may rewrite them
+        // on the other core while we are connecting.
+        char ssid[sizeof gSettings.wifiSsid], pass[sizeof gSettings.wifiPass], host[sizeof gSettings.host];
+        strlcpy(ssid, gSettings.wifiSsid, sizeof ssid);
+        strlcpy(pass, gSettings.wifiPass, sizeof pass);
+        strlcpy(host, gSettings.host, sizeof host);
+        uint16_t port = gSettings.port;
+        if (!netJoin(ssid, pass, timeoutMs)) {
             setError("Wi-Fi: adapter network not found");
             return false;
         }
         _client.stop();
-        if (!_client.connect(gSettings.host, gSettings.port, 4000)) {
+        if (!_client.connect(host, port, 4000)) {
             setError("TCP connect failed");
             return false;
         }
@@ -49,6 +56,11 @@ static bool parseMac(const char* s, uint8_t mac[6]) {
     return true;
 }
 
+// Linking BluetoothSerial normally makes the core keep ~36 KB of Bluetooth
+// controller memory reserved forever. Tell it at boot whether we really use
+// Bluetooth this time (switching to/from Bluetooth needs a reboot).
+extern "C" bool btClassicInUse(void) { return settingsPeekLink() == LINK_BT; }
+
 class BtLink : public Transport {
 public:
     const char* name() const override { return "Bluetooth"; }
@@ -58,11 +70,15 @@ public:
             if (!SerialBT.begin(AP_SSID_PREFIX, true)) { setError("BT start failed"); return false; }
             s_btStarted = true;
         }
-        if (gSettings.btPin[0]) SerialBT.setPin(gSettings.btPin, strlen(gSettings.btPin));
+        char pin[sizeof gSettings.btPin], addr[sizeof gSettings.btAddr], name[sizeof gSettings.btName];
+        strlcpy(pin, gSettings.btPin, sizeof pin);
+        strlcpy(addr, gSettings.btAddr, sizeof addr);
+        strlcpy(name, gSettings.btName, sizeof name);
+        if (pin[0]) SerialBT.setPin(pin, strlen(pin));
         uint8_t mac[6];
         bool ok;
-        if (parseMac(gSettings.btAddr, mac)) ok = SerialBT.connect(mac);
-        else                                  ok = SerialBT.connect(String(gSettings.btName));
+        if (parseMac(addr, mac)) ok = SerialBT.connect(mac);
+        else                     ok = SerialBT.connect(String(name));
         if (!ok) { setError("BT: adapter not found / pairing failed"); return false; }
         setError("");
         return true;

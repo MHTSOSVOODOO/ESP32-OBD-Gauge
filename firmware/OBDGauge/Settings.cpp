@@ -4,6 +4,7 @@
 #include <stddef.h>
 
 Settings gSettings;
+static uint8_t s_bootLink = LINK_WIFI;     // link type this boot (Bluetooth needs a reboot)
 
 static const uint16_t SETTINGS_VERSION = 3;
 static const char* NVS_NS = "obdgauge";
@@ -51,6 +52,20 @@ static void sanitize(Settings& s) {
     if (s.link == LINK_BT) s.link = LINK_WIFI;
 #endif
     clampU8(s.brightness, 5, 100);
+    if (s.units > UNITS_IMPERIAL) s.units = UNITS_METRIC;
+    if (s.pressUnit > PRESS_KPA) s.pressUnit = PRESS_BAR;
+    if (s.panel > PANEL_ST7789) s.panel = PANEL_ILI9341;
+    if (s.protocol > 9) s.protocol = 0;
+    if (s.startPage > 4) s.startPage = 0;
+    if (s.port == 0) s.port = 35000;
+    s.fastPoll = !!s.fastPoll; s.flip = !!s.flip; s.invert = !!s.invert; s.touch = !!s.touch;
+    s.buzzer = !!s.buzzer; s.apEnabled = !!s.apEnabled;
+    if (s.touchCalValid > 2) s.touchCalValid = 0;
+    if (s.coolantWarn < 60 || s.coolantWarn > 130) s.coolantWarn = 105;
+    if (s.oilWarn < 0 || s.oilWarn > 160) s.oilWarn = 130;
+    else if (s.oilWarn > 0 && s.oilWarn < 80) s.oilWarn = 80;     // 0 = alarm off
+    if (s.voltLow < 100 || s.voltLow > 140) s.voltLow = 118;
+    if (s.voltHigh < 140 || s.voltHigh > 170) s.voltHigh = 152;
     for (auto& c : s.mainSlots) if (c >= CH_COUNT) c = CH_COOLANT;
     for (auto& c : s.gridSlots) if (c >= CH_COUNT) c = CH_COOLANT;
     if (s.graphCh >= CH_COUNT) s.graphCh = CH_COOLANT;
@@ -78,6 +93,7 @@ void settingsLoad() {
     }
     p.end();
     sanitize(gSettings);
+    s_bootLink = gSettings.link;
 }
 
 void settingsSave() {
@@ -103,13 +119,30 @@ extern void uiUnitsChanged();
 #include "Obd.h"
 
 void settingsApplyEffect(uint8_t fx) {
-    if (fx & FX_LINK)    obdRelink();
+    if (fx & FX_LINK) {
+        // Bluetooth Classic is only brought up (or its memory released) at boot.
+        if ((gSettings.link == LINK_BT) != (s_bootLink == LINK_BT)) s_rebootPending = true;
+        obdRelink();
+    }
     if (fx & FX_DISPLAY) uiApplyDisplaySettings();
     if (fx & FX_UNITS)   uiUnitsChanged();
     if (fx & FX_REBOOT)  s_rebootPending = true;
 }
 
 bool settingsRebootPending() { return s_rebootPending; }
+void settingsRequestReboot() { s_rebootPending = true; }
+
+uint8_t settingsPeekLink() {
+    static Settings tmp;          // static: this can run on the small init stack
+    uint8_t link = LINK_WIFI;
+    Preferences p;
+    if (!p.begin(NVS_NS, true)) return link;
+    if (p.getBytesLength("cfg") == sizeof(Settings) && p.getBytes("cfg", &tmp, sizeof tmp) == sizeof tmp &&
+        tmp.version == SETTINGS_VERSION && tmp.link <= LINK_DEMO)
+        link = tmp.link;
+    p.end();
+    return link;
+}
 
 DisplayUnits settingsUnits() {
     return DisplayUnits{(UnitSystem)gSettings.units, (PressUnit)gSettings.pressUnit};
@@ -122,6 +155,14 @@ void bestsLoad(float* bests, int n) {
     char key[8];
     snprintf(key, sizeof key, "best%u", gSettings.units);
     if (p.getBytesLength(key) == sizeof(float) * n) p.getBytes(key, bests, sizeof(float) * n);
+    p.end();
+}
+
+void bestsClearAll() {
+    Preferences p;
+    if (!p.begin(NVS_NS, false)) return;
+    p.remove("best0");
+    p.remove("best1");
     p.end();
 }
 
@@ -169,7 +210,7 @@ static const Field kFields[] = {
   {"redline",    "Redline rpm",         "Gauge",   F_U16,   OFF(redline),     2,          2000, 12000, 100, nullptr,                     FX_NONE,    false},
   {"shift_rpm",  "Shift light rpm",     "Gauge",   F_U16,   OFF(shiftRpm),    2,          1000, 12000, 100, nullptr,                     FX_NONE,    false},
   {"coolant_warn","Coolant alarm C",    "Gauge",   F_I16,   OFF(coolantWarn), 2,          60,   130,   1, nullptr,                       FX_NONE,    false},
-  {"oil_warn",   "Oil alarm C",         "Gauge",   F_I16,   OFF(oilWarn),     2,          80,   160,   1, nullptr,                       FX_NONE,    false},
+  {"oil_warn",   "Oil alarm C (0=off)", "Gauge",   F_I16,   OFF(oilWarn),     2,          0,    160,   1, nullptr,                       FX_NONE,    false},
   {"volt_low",   "Low voltage alarm",   "Gauge",   F_VOLT10,OFF(voltLow),     2,          100,  140,   1, nullptr,                       FX_NONE,    false},
   {"volt_high",  "High voltage alarm",  "Gauge",   F_VOLT10,OFF(voltHigh),    2,          140,  170,   1, nullptr,                       FX_NONE,    false},
   {"buzzer",     "Buzzer",              "Gauge",   F_BOOL,  OFF(buzzer),      1,          0,    1,     1, nullptr,                       FX_NONE,    false},
@@ -185,7 +226,7 @@ static const Field kFields[] = {
   {"graph",      "Graph channel",       "Layout",  F_CHANNEL,OFF(graphCh),    1,          0,    CH_COUNT-1, 1, nullptr,                FX_NONE,    false},
   {"start_page", "Start page",          "Layout",  F_ENUM,  OFF(startPage),   1,          0,    4,     1, "Dash|Grid|Graph|Perf|Codes",  FX_NONE,    false},
   {"ap",         "Setup Wi-Fi hotspot", "Network", F_BOOL,  OFF(apEnabled),   1,          0,    1,     1, nullptr,                       FX_REBOOT,  false},
-  {"ap_pass",    "Hotspot password",    "Network", F_STR,   OFF(apPass),      SZ(apPass), 0,    0,     0, nullptr,                       FX_REBOOT,  true },
+  {"ap_pass",    "Hotspot password",    "Network", F_STR,   OFF(apPass),      SZ(apPass), 8,    0,     0, nullptr,                       FX_REBOOT,  true },
 };
 
 int fieldCount() { return sizeof(kFields) / sizeof(kFields[0]); }
@@ -253,12 +294,14 @@ String fieldDisplay(const Field& f) {
 }
 
 bool fieldSet(const Field& f, const String& raw) {
-    String v = raw; v.trim();
-    if (f.type == F_STR) {
-        if (v.length() >= f.size) return false;
-        strlcpy((char*)ptr(f), v.c_str(), f.size);
+    if (f.type == F_STR) {                                 // strings are taken as typed (passwords!)
+        if (raw.length() >= f.size) return false;
+        if (raw.length() > 0 && (int32_t)raw.length() < f.min) return false;   // e.g. WPA2 needs 8+
+        if (raw.length() == 0 && f.min > 0) return false;
+        strlcpy((char*)ptr(f), raw.c_str(), f.size);
         return true;
     }
+    String v = raw; v.trim();
     if (f.type == F_BOOL) {
         String l = v; l.toLowerCase();
         if (l == "1" || l == "on" || l == "true" || l == "yes")  { setNum(f, 1); return true; }
@@ -270,6 +313,7 @@ bool fieldSet(const Field& f, const String& raw) {
         int n = (f.type == F_ENUM) ? enumCount(f.options) : CH_COUNT;
         for (int i = 0; i < n; ++i) {
             String name = (f.type == F_ENUM) ? enumName(f.options, i) : String(kChannels[i].label);
+            if (name == "-") continue;
             if (name.equalsIgnoreCase(v)) { setNum(f, i); return true; }
         }
     }
@@ -277,13 +321,16 @@ bool fieldSet(const Field& f, const String& raw) {
     char* end = nullptr;
     if (f.type == F_VOLT10) {
         float x = strtof(v.c_str(), &end);
-        if (end == v.c_str()) return false;
-        setNum(f, (int32_t)lroundf(x * 10));
+        if (end == v.c_str() || *end || !isfinite(x)) return false;
+        long t = lroundf(x * 10);
+        if (t < f.min || t > f.max) return false;
+        setNum(f, t);
         return true;
     }
     long x = strtol(v.c_str(), &end, 10);
-    if (end == v.c_str()) return false;
+    if (end == v.c_str() || *end) return false;
     if (x < f.min || x > f.max) return false;
+    if (f.type == F_ENUM && enumName(f.options, x) == "-") return false;
     setNum(f, x);
     return true;
 }

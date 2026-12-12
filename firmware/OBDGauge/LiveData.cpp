@@ -33,8 +33,7 @@ ChannelValue LiveData::get(Channel ch) {
 }
 
 bool LiveData::fresh(Channel ch, uint32_t maxAgeMs) {
-    ChannelValue c = get(ch);
-    return c.valid() && (millis() - c.stamp) <= maxAgeMs;
+    return liveFresh(get(ch), millis(), maxAgeMs);
 }
 
 void LiveData::resetMinMax(Channel ch) {
@@ -58,7 +57,7 @@ void LiveData::tickHistory(uint32_t now) {
     _lastHist = now;
     for (int ch = 0; ch < CH_COUNT; ++ch) {
         ChannelValue c = get((Channel)ch);
-        bool ok = c.valid() && (now - c.stamp) < 3000;
+        bool ok = liveFresh(c, now, 3000);
         _hist[ch * HISTORY_LEN + _head] = ok ? c.value : NAN;
     }
     _head = (_head + 1) % HISTORY_LEN;

@@ -38,6 +38,7 @@ class SettingsPage : public Page {
     int  _n = 0;
     int  _scroll = 0;
     const Field* _edit = nullptr;     // value editor open
+    String _editOrig;                 // value when the editor opened
     int  _pick = 0;                   // 0 none, 1 scanning, 2 list, 3 failed
     String _ssid[PICK_MAX];
     bool _open[PICK_MAX];
@@ -130,9 +131,7 @@ class SettingsPage : public Page {
                 gLive.resetMinMax(); hint("Min/max cleared");
                 break;
             case A_RESET_BESTS: {
-                float b[PerfTimer::N];
-                for (auto& x : b) x = NAN;
-                bestsSave(b, PerfTimer::N);
+                bestsClearAll();                  // both metric and imperial
                 perfUnitsChanged();
                 hint("Perf bests cleared");
                 break;
@@ -152,12 +151,19 @@ class SettingsPage : public Page {
         }
     }
 
+    void openEditor(const Field& f) {
+        _edit = &f;
+        _editOrig = fieldGet(f);
+    }
+
     void closeEditor() {
         if (!_edit) return;
-        settingsApplyEffect(_edit->effect);
-        settingsSave();
-        if (_edit->effect & FX_REBOOT) hint("Reboot to apply (Tools > Reboot)");
+        const Field* f = _edit;
         _edit = nullptr;
+        if (fieldGet(*f) == _editOrig) return;            // nothing changed: no relink, no flash write
+        settingsSave();
+        settingsApplyEffect(f->effect);
+        if (settingsRebootPending()) hint("Reboot to apply (Tools > Reboot)");
     }
 
     void drawModalFrame(Gc& g, const char* title) {
@@ -202,8 +208,14 @@ public:
     const char* title() override { return "Settings"; }
     ChannelMask wanted() override { return 0; }
     bool capturesVerticalDrag() override { return !_edit && !_pick; }
+    bool modal() override { return _edit || _pick; }
+    bool onBack() override {                     // BOOT short press closes a dialog
+        if (_edit) { closeEditor(); return true; }
+        if (_pick) { netScanCancel(); _pick = 0; return true; }
+        return false;
+    }
     bool animating() override { return _pick == 1 || (_hintUntil && uiNow() < _hintUntil); }
-    void enter() override { _edit = nullptr; _pick = 0; }
+    void enter() override { closeEditor(); if (_pick) netScanCancel(); _pick = 0; }
 
     void update(uint32_t now) override {
         _st = obdStatus();
@@ -269,7 +281,7 @@ public:
             if (e.kind != TouchEvt::TAP) return false;
             if (_pick == 2) {
                 for (int i = 0; i < _pickN; ++i) {
-                    int y = MY + 30 + i * 20;
+                    int y = MY + 31 + i * 20;                 // rows are drawn at MY + 34 + i * 20
                     if (e.y >= y && e.y < y + 20 && e.x >= MX && e.x < MX + MW) {
                         strlcpy(gSettings.wifiSsid, _ssid[i].c_str(), sizeof gSettings.wifiSsid);
                         if (!_open[i] && !gSettings.wifiPass[0]) hint("Secured: set the password on the web page");
@@ -280,6 +292,7 @@ public:
                     }
                 }
             }
+            if (_pick == 1) netScanCancel();
             _pick = 0;
             return true;
         }
@@ -320,8 +333,8 @@ public:
         const Field& f = *it.f;
         if (f.type == F_BOOL) {
             fieldStep(f, 1);
-            settingsApplyEffect(f.effect);
             settingsSave();
+            settingsApplyEffect(f.effect);
             if (f.effect & FX_REBOOT) hint("Reboot to apply (Tools > Reboot)");
             return true;
         }
@@ -329,14 +342,17 @@ public:
             hint("Edit on the web page: " + webUrl());
             return true;
         }
-        _edit = &f;
+        openEditor(f);
         return true;
     }
 
+    // Hold BOOT on this page: re-run touch calibration (works without touch).
     void onButtonLong() override {
         if (_edit) closeEditor();
+        if (_pick) netScanCancel();
         _pick = 0;
         _scroll = 0;
+        uiCalibrateTouch();
     }
 };
 

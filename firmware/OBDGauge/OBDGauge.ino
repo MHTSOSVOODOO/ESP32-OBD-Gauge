@@ -30,11 +30,12 @@ void setup() {
 
     settingsLoad();
     gLive.begin();
+    uiBegin();                                   // display, frame buffers (DMA RAM first), splash
     netBegin(gSettings.link == LINK_WIFI);       // station for the adapter, optional setup hotspot
     if (netApOn()) Serial.printf("Hotspot %s  ->  http://%s\n", netApSsid().c_str(), netApIp().c_str());
     obdBegin();                                  // OBD task on core 0 starts connecting right away
-    uiBegin();                                   // display + splash (+ touch calibration on first boot)
     webBegin();
+    uiStart();                                   // pages (+ touch calibration on first boot)
     Serial.println("Type 'help' for console commands.");
 }
 

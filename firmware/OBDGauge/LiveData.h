@@ -42,3 +42,9 @@ private:
 };
 
 extern LiveData gLive;
+
+// Age check that tolerates a stamp slightly newer than `now` (the OBD task on
+// the other core keeps writing while a frame is drawn): negative age = fresh.
+inline bool liveFresh(const ChannelValue& v, uint32_t now, uint32_t maxAgeMs) {
+    return v.valid() && (int32_t)(now - v.stamp) <= (int32_t)maxAgeMs;
+}
