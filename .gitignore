@@ -1,0 +1,9 @@
+build/
+out/
+*.bin
+*.elf
+*.map
+tests/test_parse
+docs/firmware/
+.vscode/
+.DS_Store

@@ -1,0 +1,87 @@
+/*
+ * Display.h — LovyanGFX device: ILI9341 or ST7789 panel + XPT2046 touch
+ * ---------------------------------------------------------------------------
+ * Panel type, colour inversion and touch are chosen at runtime (Settings),
+ * so one firmware image works on both common versions of the red 2.4"/2.8"
+ * SPI modules. The panel and touch share one SPI bus (separate CS lines);
+ * pixel data goes out by DMA.
+ * ---------------------------------------------------------------------------
+ */
+#pragma once
+#define LGFX_USE_V1
+#include <LovyanGFX.hpp>
+#include "Config.h"
+
+class LGFX_Gauge : public lgfx::LGFX_Device {
+    lgfx::Panel_ILI9341 _ili;
+    lgfx::Panel_ST7789  _st;
+    lgfx::Bus_SPI       _bus;
+    lgfx::Light_PWM     _light;
+    lgfx::Touch_XPT2046 _touch;
+
+public:
+    LGFX_Gauge(uint8_t panelType, bool invert, bool withTouch) {
+        {
+            auto cfg = _bus.config();
+            cfg.spi_host    = LCD_SPI_HOST;
+            cfg.spi_mode    = 0;
+            cfg.freq_write  = LCD_FREQ_WRITE;
+            cfg.freq_read   = LCD_FREQ_READ;
+            cfg.spi_3wire   = false;
+            cfg.use_lock    = true;
+            cfg.dma_channel = SPI_DMA_CH_AUTO;
+            cfg.pin_sclk    = PIN_LCD_SCLK;
+            cfg.pin_mosi    = PIN_LCD_MOSI;
+            cfg.pin_miso    = PIN_LCD_MISO;
+            cfg.pin_dc      = PIN_LCD_DC;
+            _bus.config(cfg);
+        }
+        lgfx::Panel_Device* panel = (panelType == 1) ? (lgfx::Panel_Device*)&_st : (lgfx::Panel_Device*)&_ili;
+        panel->setBus(&_bus);
+        {
+            auto cfg = panel->config();
+            cfg.pin_cs          = PIN_LCD_CS;
+            cfg.pin_rst         = PIN_LCD_RST;
+            cfg.pin_busy        = -1;
+            cfg.panel_width     = 240;
+            cfg.panel_height    = 320;
+            cfg.offset_x        = 0;
+            cfg.offset_y        = 0;
+            cfg.offset_rotation = 0;
+            cfg.readable        = true;
+            cfg.invert          = invert;
+            cfg.rgb_order       = false;
+            cfg.dlen_16bit      = false;
+            cfg.bus_shared      = true;      // touch controller on the same bus
+            panel->config(cfg);
+        }
+        {
+            auto cfg = _light.config();
+            cfg.pin_bl      = PIN_LCD_BL;
+            cfg.freq        = 12000;
+            cfg.pwm_channel = 7;
+            cfg.invert      = false;
+            _light.config(cfg);
+            panel->setLight(&_light);
+        }
+        if (withTouch) {
+            auto cfg = _touch.config();
+            cfg.x_min      = 300;
+            cfg.x_max      = 3900;
+            cfg.y_min      = 200;
+            cfg.y_max      = 3800;
+            cfg.pin_int    = PIN_TOUCH_IRQ;
+            cfg.bus_shared = true;
+            cfg.offset_rotation = 0;
+            cfg.spi_host   = LCD_SPI_HOST;
+            cfg.freq       = TOUCH_FREQ;
+            cfg.pin_sclk   = PIN_LCD_SCLK;
+            cfg.pin_mosi   = PIN_LCD_MOSI;
+            cfg.pin_miso   = PIN_LCD_MISO;
+            cfg.pin_cs     = PIN_TOUCH_CS;
+            _touch.config(cfg);
+            panel->setTouch(&_touch);
+        }
+        setPanel(panel);
+    }
+};

@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OBD Gauge — web flasher</title>
+<meta name="description" content="Open-source ESP32 / ESP32-S3 OBD-II gauge for ELM327 adapters on a 2.4 inch SPI TFT. Flash it from your browser.">
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+:root{--bg:#06080b;--panel:#0f1318;--panel2:#161c24;--line:#25303c;--text:#e8edf2;--dim:#8794a1;--acc:#00c8ff;--amb:#ffb000;--red:#ff3b30;--grn:#3cdc78;
+--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1200px 600px at 70% -10%,#0b2230 0,transparent 60%),var(--bg);color:var(--text);
+font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--acc)}
+.wrap{max-width:1040px;margin:0 auto;padding:0 20px}
+nav{display:flex;justify-content:space-between;align-items:center;padding:18px 0}
+.logo{font-weight:800;letter-spacing:.06em;font-size:15px}.logo b{color:var(--acc)}
+nav a{color:var(--dim);text-decoration:none;font-size:14px;margin-left:18px}nav a:hover{color:var(--text)}
+.hero{display:grid;grid-template-columns:1.1fr .9fr;gap:40px;align-items:center;padding:36px 0 56px}
+h1{font-size:44px;line-height:1.08;margin:0 0 16px;letter-spacing:-.02em}
+h1 span{color:var(--acc)}
+.lead{color:var(--dim);font-size:18px;margin:0 0 26px;max-width:34em}
+.flash{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
+.flash p{margin:10px 0 0;color:var(--dim);font-size:13px}
+esp-web-install-button button,.btn{background:var(--acc);color:#00131b;border:0;border-radius:10px;padding:13px 22px;font:700 16px system-ui;cursor:pointer}
+.ver{font-family:var(--mono);font-size:12px;color:var(--dim)}
+.screen{background:#000;border:10px solid #1a1f26;border-radius:14px;aspect-ratio:4/3;box-shadow:0 30px 80px #000a,0 0 0 1px #2b333d;overflow:hidden}
+.screen svg{display:block;width:100%;height:100%}
+.cap{color:var(--dim);font-size:12px;text-align:center;margin-top:10px}
+section{padding:38px 0;border-top:1px solid #141a21}
+h2{font-size:26px;margin:0 0 6px;letter-spacing:-.01em}
+.sub{color:var(--dim);margin:0 0 24px}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+.card h3{margin:0 0 6px;font-size:16px}.card p{margin:0;color:var(--dim);font-size:14px}
+.card .k{font-family:var(--mono);color:var(--acc);font-size:12px;letter-spacing:.08em;text-transform:uppercase}
+.tabs{display:flex;gap:8px;margin-bottom:12px}
+.tabs button{background:var(--panel2);color:var(--dim);border:1px solid var(--line);border-radius:8px;padding:8px 14px;font:600 14px system-ui;cursor:pointer}
+.tabs button.on{color:var(--text);border-color:var(--acc)}
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;font-size:14px}
+th,td{padding:9px 12px;border-bottom:1px solid #1b222b;text-align:left}th{color:var(--dim);font-weight:600;background:var(--panel2)}
+td code{font-family:var(--mono);color:var(--acc)}
+.note{color:var(--dim);font-size:14px;margin-top:10px}
+ol.steps{counter-reset:s;list-style:none;padding:0;margin:0;display:grid;gap:10px}
+ol.steps li{counter-increment:s;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px 14px 56px;position:relative}
+ol.steps li:before{content:counter(s);position:absolute;left:16px;top:13px;width:26px;height:26px;border-radius:50%;background:#062a37;color:var(--acc);display:grid;place-items:center;font-weight:700;font-size:14px}
+code{font-family:var(--mono);font-size:.92em;background:#0c1116;border:1px solid #1d252e;border-radius:5px;padding:1px 5px}
+footer{color:var(--dim);font-size:13px;padding:30px 0 50px;border-top:1px solid #141a21}
+@media(max-width:820px){.hero{grid-template-columns:1fr}.cards{grid-template-columns:1fr}h1{font-size:34px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav><div class="logo"><b>OBD</b> GAUGE</div><div><a href="#hardware">Hardware</a><a href="#setup">Setup</a><a href="https://github.com/MHTSOSVOODOO/ESP32-OBD-Gauge">GitHub</a></div></nav>
+
+<div class="hero">
+  <div>
+    <h1>A live <span>OBD-II gauge</span> from an ESP32 and a 2.4" display.</h1>
+    <p class="lead">Talks to a Wi-Fi (or Bluetooth) ELM327 adapter and shows rpm, speed, temperatures, boost, fuel trims, a 60-second graph, a 0-100 timer and your trouble codes. Open source, no app, no licence key.</p>
+    <div class="flash">
+      <esp-web-install-button manifest="manifest.json">
+        <button slot="activate" class="btn">Flash to my ESP32</button>
+        <span slot="unsupported">Your browser can't flash boards. Use <b>Chrome</b> or <b>Edge</b> on a computer.</span>
+        <span slot="not-allowed">Flashing needs a secure (https) page.</span>
+      </esp-web-install-button>
+      <p>Plug the board in by USB, click the button, pick its serial port. Works for <b>ESP32</b> and <b>ESP32-S3</b> — the right image is chosen automatically. <span class="ver">v__VERSION__ · build __BUILD__</span></p>
+    </div>
+  </div>
+  <div>
+    <div class="screen">
+      <svg viewBox="0 0 320 240" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,sans-serif">
+        <rect width="320" height="240" fill="#000"/>
+        <rect width="320" height="18" fill="#12161c"/><line x1="0" y1="17.5" x2="320" y2="17.5" stroke="#343c48"/>
+        <text x="4" y="13" fill="#ebf0f5" font-size="11">Dash</text>
+        <g fill="#464e5a"><rect x="96" y="7" width="5" height="4" fill="#00c8ff"/><rect x="104" y="7" width="5" height="4"/><rect x="112" y="7" width="5" height="4"/><rect x="120" y="7" width="5" height="4"/><rect x="128" y="7" width="5" height="4"/><rect x="136" y="7" width="5" height="4"/></g>
+        <text x="302" y="13" fill="#828c98" font-size="11" text-anchor="end">Wi-Fi 31/s</text><circle cx="312" cy="9" r="4" fill="#3cdc78"/>
+        <g id="arc"></g>
+        <text x="106" y="138" fill="#ebf0f5" font-size="50" font-family="monospace" text-anchor="middle" font-weight="bold">87</text>
+        <text x="106" y="170" fill="#828c98" font-size="11" text-anchor="middle">km/h</text>
+        <text x="106" y="198" fill="#ebf0f5" font-size="17" text-anchor="middle" font-weight="bold">4350</text>
+        <text x="106" y="222" fill="#464e5a" font-size="11" text-anchor="middle">rpm</text>
+        <g font-size="11">
+          <rect x="214" y="20" width="104" height="70" rx="6" fill="#12161c"/><text x="220" y="33" fill="#828c98">COOLANT</text><text x="312" y="33" fill="#828c98" text-anchor="end">C</text><text x="266" y="72" fill="#ebf0f5" font-size="30" font-family="monospace" text-anchor="middle">91</text><rect x="220" y="83" width="92" height="4" fill="#1e242e"/><rect x="220" y="83" width="54" height="4" fill="#00c8ff"/>
+          <rect x="214" y="94" width="104" height="70" rx="6" fill="#12161c"/><text x="220" y="107" fill="#828c98">BOOST</text><text x="312" y="107" fill="#828c98" text-anchor="end">bar</text><text x="266" y="146" fill="#00c8ff" font-size="30" font-family="monospace" text-anchor="middle">0.62</text><rect x="220" y="157" width="92" height="4" fill="#1e242e"/><rect x="256" y="157" width="23" height="4" fill="#00c8ff"/>
+          <rect x="214" y="168" width="104" height="70" rx="6" fill="#12161c"/><text x="220" y="181" fill="#828c98">BATT</text><text x="312" y="181" fill="#828c98" text-anchor="end">V</text><text x="266" y="220" fill="#ebf0f5" font-size="30" font-family="monospace" text-anchor="middle">14.1</text><rect x="220" y="231" width="92" height="4" fill="#1e242e"/><rect x="220" y="231" width="63" height="4" fill="#00c8ff"/>
+        </g>
+      </svg>
+    </div>
+    <div class="cap">Dash page, 320 × 240 (illustration)</div>
+  </div>
+</div>
+
+<section>
+  <h2>What it does</h2>
+  <p class="sub">Six pages — swipe, tap the top bar, or press the BOOT button to move between them.</p>
+  <div class="cards">
+    <div class="card"><div class="k">Dash</div><h3>Shift-light tacho</h3><p>Segmented rpm arc with redline, big speed, three tiles of your choice. Flashes and beeps at your shift point.</p></div>
+    <div class="card"><div class="k">Grid</div><h3>Six live tiles</h3><p>Tap a tile to change what it shows, long-press to reset its min/max. Coolant, IAT, boost, trims, timing, MAF, oil, fuel…</p></div>
+    <div class="card"><div class="k">Graph</div><h3>60-second history</h3><p>Auto-scaled trace of any channel. Handy for watching fuel trims or temperatures settle.</p></div>
+    <div class="card"><div class="k">Perf</div><h3>0-100 / 0-400 m</h3><p>Arms when you stop, starts on launch, interpolates between samples. Keeps your best runs.</p></div>
+    <div class="card"><div class="k">Codes</div><h3>Read &amp; clear DTCs</h3><p>Stored, pending and permanent codes plus MIL status. Clearing asks twice.</p></div>
+    <div class="card"><div class="k">Settings</div><h3>On screen or on your phone</h3><p>Join the gauge's hotspot and open <code>192.168.4.1</code> for every setting, live data and a raw ELM327 terminal.</p></div>
+  </div>
+</section>
+
+<section id="hardware">
+  <h2>Hardware</h2>
+  <p class="sub">An ESP32 or ESP32-S3 dev board, a 2.4" or 2.8" 240×320 SPI TFT with XPT2046 touch (ILI9341 or ST7789 — selectable), and an ELM327 adapter.</p>
+  <div class="tabs"><button class="on" data-t="esp32">ESP32 DevKit</button><button data-t="s3">ESP32-S3 DevKitC-1</button></div>
+  <table id="t-esp32"><tr><th>Display pin</th><th>ESP32 GPIO</th><th>Note</th></tr>
+    <tr><td>VCC</td><td><code>3V3</code></td><td>module's J1 pad: bridged for 3.3 V, open for 5 V</td></tr>
+    <tr><td>GND</td><td><code>GND</code></td><td></td></tr>
+    <tr><td>CS</td><td><code>5</code></td><td></td></tr>
+    <tr><td>RESET</td><td><code>33</code></td><td></td></tr>
+    <tr><td>DC</td><td><code>27</code></td><td></td></tr>
+    <tr><td>SDI (MOSI) + T_DIN</td><td><code>23</code></td><td>shared</td></tr>
+    <tr><td>SCK + T_CLK</td><td><code>18</code></td><td>shared</td></tr>
+    <tr><td>LED</td><td><code>32</code></td><td>backlight, PWM dimmed</td></tr>
+    <tr><td>SDO (MISO) + T_DO</td><td><code>19</code></td><td>shared</td></tr>
+    <tr><td>T_CS</td><td><code>26</code></td><td></td></tr>
+    <tr><td>T_IRQ</td><td><code>35</code></td><td>optional</td></tr>
+    <tr><td>Buzzer (+)</td><td><code>25</code></td><td>optional active buzzer</td></tr>
+  </table>
+  <table id="t-s3" hidden><tr><th>Display pin</th><th>ESP32-S3 GPIO</th><th>Note</th></tr>
+    <tr><td>VCC / GND</td><td><code>3V3</code> / <code>GND</code></td><td></td></tr>
+    <tr><td>CS</td><td><code>10</code></td><td></td></tr>
+    <tr><td>RESET</td><td><code>8</code></td><td></td></tr>
+    <tr><td>DC</td><td><code>9</code></td><td></td></tr>
+    <tr><td>SDI (MOSI) + T_DIN</td><td><code>11</code></td><td>shared</td></tr>
+    <tr><td>SCK + T_CLK</td><td><code>12</code></td><td>shared</td></tr>
+    <tr><td>LED</td><td><code>7</code></td><td>backlight, PWM dimmed</td></tr>
+    <tr><td>SDO (MISO) + T_DO</td><td><code>13</code></td><td>shared</td></tr>
+    <tr><td>T_CS</td><td><code>6</code></td><td></td></tr>
+    <tr><td>T_IRQ</td><td><code>5</code></td><td>optional</td></tr>
+    <tr><td>Buzzer (+)</td><td><code>15</code></td><td>optional active buzzer</td></tr>
+  </table>
+  <p class="note">Bluetooth Classic ELM327 adapters only work with the original ESP32 (the S3 has no Bluetooth Classic). Wi-Fi adapters work with both. Power the gauge from a decent 5 V USB car charger.</p>
+</section>
+
+<section id="setup">
+  <h2>First drive</h2>
+  <p class="sub">Defaults suit the common Wi-Fi ELM327 clones (network <code>WiFi_OBDII</code>, <code>192.168.0.10:35000</code>).</p>
+  <ol class="steps">
+    <li>Flash the board above. On first boot, tap the red corners to calibrate touch (press <b>BOOT</b> to skip if you have no touch panel).</li>
+    <li>Plug the adapter into the OBD port and switch the ignition on. The gauge joins the adapter's Wi-Fi, initialises the ELM327 and starts reading — the dot in the top-right turns green.</li>
+    <li>Different network name or IP? Open <b>Settings → Wi-Fi network</b> to pick it, or join the <code>OBD-Gauge-xxxx</code> hotspot (password <code>obdgauge</code>) and open <code>http://192.168.4.1</code>.</li>
+    <li>No car handy? Set <b>Adapter link → Demo</b> for a simulated car that drives a loop through the gears.</li>
+  </ol>
+</section>
+
+<footer>MIT licensed · <a href="https://github.com/MHTSOSVOODOO/ESP32-OBD-Gauge">source on GitHub</a> · Not affiliated with any vehicle maker. Don't fiddle with it while driving.</footer>
+</div>
+<script>
+// tacho segments for the illustration
+(function(){const g=document.getElementById('arc'),cx=106,cy=134,r0=84,r1=102,segs=32,max=8000,rpm=4350;
+const pt=(a,r)=>[cx+Math.cos(a*Math.PI/180)*r,cy+Math.sin(a*Math.PI/180)*r];let h='';
+for(let i=0;i<segs;i++){const rs=i*max/segs,a0=135+i*270/segs+.9,a1=135+(i+1)*270/segs-.9;
+let on='#00c8ff',off='#003246';if(rs>=6500){on='#ff3228';off='#460c0a'}else if(rs>=4700){on='#ffb000';off='#402c00'}
+const c=rpm>rs+1?on:off,[x0,y0]=pt(a0,r1),[x1,y1]=pt(a1,r1),[x2,y2]=pt(a1,r0),[x3,y3]=pt(a0,r0);
+h+=`<path d="M${x0},${y0} A${r1},${r1} 0 0 1 ${x1},${y1} L${x2},${y2} A${r0},${r0} 0 0 0 ${x3},${y3}Z" fill="${c}"/>`}
+for(let k=0;k<=8;k++){const[x,y]=pt(135+270*k/8,68);h+=`<text x="${x}" y="${y+4}" fill="${k>=7?'#ff3228':'#828c98'}" font-size="11" text-anchor="middle">${k}</text>`}
+g.innerHTML=h})();
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x==b));
+document.getElementById('t-esp32').hidden=b.dataset.t!='esp32';document.getElementById('t-s3').hidden=b.dataset.t!='s3'});
+</script>
+</body>
+</html>
