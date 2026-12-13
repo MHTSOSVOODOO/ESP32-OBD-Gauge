@@ -44,6 +44,8 @@ class SettingsPage : public Page {
     bool _open[PICK_MAX];
     int  _rssi[PICK_MAX];
     int  _pickN = 0;
+    int  _pickSel = 0;                // encoder selection in the picker
+    int  _sel = -1;                   // encoder-selected row (-1: none yet)
     String _hint;
     uint32_t _hintUntil = 0;
     uint32_t _factoryArmed = 0;
@@ -118,7 +120,7 @@ class SettingsPage : public Page {
     void runAction(uint8_t id) {
         switch (id) {
             case A_WIFI_PICK:
-                _pick = 1; _pickN = 0;
+                _pick = 1; _pickN = 0; _pickSel = 0;
                 netScanStart();
                 break;
             case A_RECONNECT:
@@ -177,7 +179,8 @@ class SettingsPage : public Page {
         String v = fieldDisplay(*_edit);
         const lgfx::IFont* f = g.textWidth(v.c_str(), F_BIG) < MW - 20 ? F_BIG : F_MED;
         g.text(fit(g, v, f, MW - 20).c_str(), MX + MW / 2, MY + 80, f, col::ACCENT, middle_center);
-        g.text("hold +/- for big steps", MX + MW / 2, MY + 112, F_SMALL, col::FAINT, top_center);
+        g.text(HAS_ENCODER ? "turn to change, SELECT = done" : "hold +/- for big steps",
+               MX + MW / 2, MY + 112, F_SMALL, col::FAINT, top_center);
         const int bw = 80;
         g.fillRound(MX + 10, BY, bw, BH, 8, col::PANEL);
         g.text("-", MX + 10 + bw / 2, BY + BH / 2, F_BIG, col::TEXT, middle_center);
@@ -187,6 +190,59 @@ class SettingsPage : public Page {
         g.text("+", MX + MW - 10 - bw / 2, BY + BH / 2, F_BIG, col::TEXT, middle_center);
     }
 
+    void choosePick(int i) {
+        if (i < 0 || i >= _pickN) return;
+        strlcpy(gSettings.wifiSsid, _ssid[i].c_str(), sizeof gSettings.wifiSsid);
+        if (!_open[i] && !gSettings.wifiPass[0]) hint("Secured: set the password on the web page");
+        else hint("Saved - connecting");
+        settingsSave();
+        settingsApplyEffect(FX_LINK);
+    }
+
+    // Tap or SELECT on a row.
+    bool activate(int idx) {
+        if (idx < 0 || idx >= _n) return false;
+        const Item& it = _items[idx];
+        if (it.kind == IT_ACTION) { runAction(it.id); return true; }
+        if (it.kind == IT_INFO) {
+            if (it.id == I_WEB || it.id == I_HOTSPOT)
+                hint(netApOn() ? String(String("Hotspot pass: ") + gSettings.apPass) : webUrl());
+            return true;
+        }
+        if (it.kind != IT_FIELD) return false;
+        const Field& f = *it.f;
+        if (f.type == F_BOOL) {
+            fieldStep(f, 1);
+            settingsSave();
+            settingsApplyEffect(f.effect);
+            if (f.effect & FX_REBOOT) hint("Reboot to apply (Tools > Reboot)");
+            return true;
+        }
+        if (f.type == F_STR || (f.type == F_U16 && f.max >= 65535)) {
+            hint("Edit on the web page: " + webUrl());
+            return true;
+        }
+        openEditor(f);
+        return true;
+    }
+
+    bool selectable(int i) const { return i >= 0 && i < _n && _items[i].kind != IT_HEADER; }
+
+    void moveSel(int dir) {
+        int i = _sel < 0 ? (dir > 0 ? -1 : _n) : _sel;
+        do { i += dir; } while (i >= 0 && i < _n && !selectable(i));
+        if (i < 0 || i >= _n) return;
+        _sel = i;
+        // keep it on screen (and its group header when scrolling up)
+        int top = _sel * ROW, view = SCR_H - STATUS_H;
+        if (top - ROW < _scroll) _scroll = top - ROW;
+        if (top + ROW > _scroll + view) _scroll = top + ROW - view;
+        if (_scroll < 0) _scroll = 0;
+        if (_scroll > maxScroll()) _scroll = maxScroll();
+    }
+
+    int firstSelectable() const { for (int i = 0; i < _n; ++i) if (selectable(i)) return i; return -1; }
+
     void drawPicker(Gc& g) {
         drawModalFrame(g, "Adapter Wi-Fi network");
         if (_pick == 1) { g.text("Scanning...", MX + MW / 2, MY + 90, F_MED, col::DIM, middle_center); }
@@ -195,12 +251,14 @@ class SettingsPage : public Page {
             for (int i = 0; i < _pickN; ++i) {
                 int y = MY + 34 + i * 20;
                 bool cur = _ssid[i] == gSettings.wifiSsid;
+                if (HAS_ENCODER && i == _pickSel) g.fillRect(MX + 4, y - 3, MW - 8, 20, col::PANEL);
                 g.text(fit(g, _ssid[i], F_SMALL, MW - 90).c_str(), MX + 10, y, F_SMALL, cur ? col::ACCENT : col::TEXT);
                 char r[16]; snprintf(r, sizeof r, "%s%d", _open[i] ? "" : "lock ", _rssi[i]);
                 g.text(r, MX + MW - 10, y, F_SMALL, col::DIM, top_right);
             }
         }
-        g.text("tap a network, or here to cancel", MX + MW / 2, MY + MH - 18, F_SMALL, col::FAINT, top_center);
+        g.text(HAS_ENCODER ? "SELECT picks, BACK cancels" : "tap a network, or here to cancel",
+               MX + MW / 2, MY + MH - 18, F_SMALL, col::FAINT, top_center);
     }
 
 public:
@@ -215,6 +273,41 @@ public:
         return false;
     }
     bool animating() override { return _pick == 1 || (_hintUntil && uiNow() < _hintUntil); }
+    uint8_t overlay() override { return 0; }
+
+    // Encoder: turn = move the highlight (or change the value in the editor),
+    // SELECT = open/run, BACK = close a dialog. Turning back past the first row
+    // goes to the previous page.
+    bool onKey(Key k) override {
+        if (_pick) {
+            if (k == KEY_CW && _pickSel < _pickN - 1) ++_pickSel;
+            else if (k == KEY_CCW && _pickSel > 0) --_pickSel;
+            else if (k == KEY_SELECT) {
+                if (_pick == 2) choosePick(_pickSel);
+                if (_pick == 1) netScanCancel();
+                _pick = 0;
+            } else if (k == KEY_BACK) { if (_pick == 1) netScanCancel(); _pick = 0; }
+            return true;
+        }
+        if (_edit) {
+            if (k == KEY_CW || k == KEY_CCW) {
+                fieldStep(*_edit, k == KEY_CW ? 1 : -1);
+                if (_edit->effect & FX_DISPLAY) settingsApplyEffect(FX_DISPLAY);
+            } else if (k == KEY_SELECT || k == KEY_BACK) closeEditor();
+            return true;
+        }
+        switch (k) {
+            case KEY_CW:  moveSel(1); return true;
+            case KEY_CCW:
+                if (_sel < 0 || _sel == firstSelectable()) return false;   // -> previous page
+                moveSel(-1); return true;
+            case KEY_SELECT:
+                if (_sel < 0) { moveSel(1); return true; }
+                activate(_sel);
+                return true;
+            default: return false;
+        }
+    }
     void enter() override { closeEditor(); if (_pick) netScanCancel(); _pick = 0; }
 
     void update(uint32_t now) override {
@@ -251,6 +344,7 @@ public:
                 g.text(it.label, 8, y + 7, F_MED, col::ACCENT);
                 continue;
             }
+            if (i == _sel) g.fillRect(0, y, SCR_W, ROW - 1, col::PANEL2);
             g.hline(8, y + ROW - 1, SCR_W - 16, col::PANEL2);
             g.text(it.label, 8, y + 6, F_SMALL, it.kind == IT_INFO ? col::DIM : col::TEXT);
             int lw = g.textWidth(it.label, F_SMALL);
@@ -282,14 +376,7 @@ public:
             if (_pick == 2) {
                 for (int i = 0; i < _pickN; ++i) {
                     int y = MY + 31 + i * 20;                 // rows are drawn at MY + 34 + i * 20
-                    if (e.y >= y && e.y < y + 20 && e.x >= MX && e.x < MX + MW) {
-                        strlcpy(gSettings.wifiSsid, _ssid[i].c_str(), sizeof gSettings.wifiSsid);
-                        if (!_open[i] && !gSettings.wifiPass[0]) hint("Secured: set the password on the web page");
-                        else hint("Saved - connecting");
-                        settingsSave();
-                        settingsApplyEffect(FX_LINK);
-                        break;
-                    }
+                    if (e.y >= y && e.y < y + 20 && e.x >= MX && e.x < MX + MW) { choosePick(i); break; }
                 }
             }
             if (_pick == 1) netScanCancel();
@@ -321,29 +408,7 @@ public:
         }
         if (e.kind != TouchEvt::TAP || e.y < STATUS_H) return false;
         int idx = (e.y - STATUS_H + _scroll) / ROW;
-        if (idx < 0 || idx >= _n) return false;
-        const Item& it = _items[idx];
-        if (it.kind == IT_ACTION) { runAction(it.id); return true; }
-        if (it.kind == IT_INFO) {
-            if (it.id == I_WEB || it.id == I_HOTSPOT)
-                hint(netApOn() ? String(String("Hotspot pass: ") + gSettings.apPass) : webUrl());
-            return true;
-        }
-        if (it.kind != IT_FIELD) return false;
-        const Field& f = *it.f;
-        if (f.type == F_BOOL) {
-            fieldStep(f, 1);
-            settingsSave();
-            settingsApplyEffect(f.effect);
-            if (f.effect & FX_REBOOT) hint("Reboot to apply (Tools > Reboot)");
-            return true;
-        }
-        if (f.type == F_STR || (f.type == F_U16 && f.max >= 65535)) {
-            hint("Edit on the web page: " + webUrl());
-            return true;
-        }
-        openEditor(f);
-        return true;
+        return activate(idx);
     }
 
     // Hold BOOT on this page: re-run touch calibration (works without touch).

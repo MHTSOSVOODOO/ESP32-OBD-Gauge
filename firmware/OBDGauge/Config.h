@@ -1,13 +1,15 @@
 /*
  * Config.h — firmware version, board pin maps and tunable constants
  * ---------------------------------------------------------------------------
- * Two board profiles are selected automatically from the chip you compile for:
+ * The board profile is selected automatically from the chip you compile for:
  *
- *   ESP32  (classic, e.g. ESP32-DevKitC / WROOM-32)  -> Wi-Fi + Bluetooth Classic
- *   ESP32-S3 (e.g. ESP32-S3-DevKitC-1)               -> Wi-Fi only (no BT Classic)
+ *   ESP32  (classic, e.g. ESP32-DevKitC / WROOM-32)  -> Wi-Fi + Bluetooth Classic, touch
+ *   ESP32-S3 (e.g. ESP32-S3-DevKitC-1)               -> Wi-Fi, touch
+ *   ESP32-C5 (the ESP32-C5 Wardriver prototype)      -> Wi-Fi, rotary encoder + 3 buttons,
+ *                                                       u-blox GPS for speed
  *
  * Display: 2.4" / 2.8" 240x320 SPI TFT (ILI9341 or ST7789, chosen at runtime
- * in Settings) with an XPT2046 resistive touch controller on the same SPI bus.
+ * in Settings). ESP32/S3 use the XPT2046 touch controller on the same SPI bus.
  * Edit the pin numbers below if your wiring differs.
  * ---------------------------------------------------------------------------
  */
@@ -53,8 +55,53 @@
   #define PIN_SD_CS        4
   #define PIN_BUTTON       0
   #define PIN_BUZZER      15
+#elif defined(CONFIG_IDF_TARGET_ESP32C5)
+  // ESP32-C5 Wardriver prototype (ESP32-C5-DevKitC-1 V2.0), wired exactly as
+  // in the ESP32-Wardriving project (its Config.h / LGFX_Config.h):
+  //  - ILI9341 + microSD on one SPI bus (SPI2), RST tied high (software reset)
+  //  - u-blox NEO-6M on UART1 via GPIO13/14, i.e. the native-USB pins:
+  //    flash and monitor over the UART-bridge USB port
+  //  - rotary encoder on GPIO2/7 (strapping pins, fine at a detent) + 3 buttons
+  //  - left alone: UART0 console 11/12, RGB LED 27, BOOT 28
+  #define BOARD_NAME      "ESP32-C5"
+  #define LCD_SPI_HOST    SPI2_HOST
+  #define PIN_LCD_SCLK     6
+  #define PIN_LCD_MOSI    10
+  #define PIN_LCD_MISO     1     // shared with the SD card
+  #define PIN_LCD_CS       8
+  #define PIN_LCD_DC       9
+  #define PIN_LCD_RST     -1     // tied to 3V3; software reset
+  #define PIN_LCD_BL       0     // backlight, PWM dimmed
+  #define PIN_TOUCH_CS    -1     // touch not wired on this build
+  #define PIN_TOUCH_IRQ   -1
+  #define PIN_SD_CS        3     // held high (deselected) so the card stays off the bus
+  #define PIN_BUTTON      -1     // BOOT (GPIO28) is a strapping pin: not used
+  #define PIN_BUZZER      -1
+  #define PIN_GPS_RX      13     // ESP32 RX <- GPS TX
+  #define PIN_GPS_TX      14     // ESP32 TX -> GPS RX (5 Hz / message setup)
+  #define GPS_BAUD      9600
+  #define PIN_ENC_A        2
+  #define PIN_ENC_B        7
+  #define PIN_ENC_SW      25     // encoder push = SELECT
+  #define PIN_BTN_BACK    26     // BACK
+  #define PIN_BTN_ACT     15     // ACTION
+  #define LCD_FREQ_WRITE  27000000   // the wardriver's proven bus clock
+  #define LCD_BL_FREQ         5000
 #else
-  #error "Unsupported chip: build for ESP32 or ESP32-S3 (see Config.h to add a profile)"
+  #error "Unsupported chip: build for ESP32, ESP32-S3 or ESP32-C5 (see Config.h to add a profile)"
+#endif
+
+// ── Features of the selected board ────────────────────────────────────────
+#define HAS_TOUCH    (PIN_TOUCH_CS >= 0)
+#ifdef PIN_GPS_RX
+  #define HAS_GPS 1
+#else
+  #define HAS_GPS 0
+#endif
+#ifdef PIN_ENC_A
+  #define HAS_ENCODER 1
+#else
+  #define HAS_ENCODER 0
 #endif
 
 // Bluetooth Classic SPP only exists on the original ESP32.
@@ -71,7 +118,12 @@
 #define STATUS_H      18      // top status bar
 
 // ── SPI clocks ────────────────────────────────────────────────────────────
-#define LCD_FREQ_WRITE  40000000
+#ifndef LCD_FREQ_WRITE
+  #define LCD_FREQ_WRITE  40000000
+#endif
+#ifndef LCD_BL_FREQ
+  #define LCD_BL_FREQ     12000
+#endif
 #define LCD_FREQ_READ   16000000
 #define TOUCH_FREQ       1000000
 
@@ -81,6 +133,7 @@
 #define HISTORY_LEN         240     // graph samples per channel
 #define HISTORY_PERIOD_MS   250     // 240 x 250 ms = 60 s of history
 #define BUTTON_LONG_MS      700
+#define GPS_STALE_MS       2500     // GPS speed older than this is ignored
 
 // ── ELM327 / OBD timing ───────────────────────────────────────────────────
 #define ELM_RESET_TIMEOUT_MS   4000

@@ -57,7 +57,12 @@ struct Settings {
     // touch calibration (8 raw values from LovyanGFX)
     uint8_t  touchCalValid;
     uint16_t touchCal[8];
+    // GPS (boards with a receiver)
+    uint8_t  speedSrc;      // SpeedSource
+    uint8_t  gpsFast;       // configure the u-blox for 5 Hz RMC+GGA
 };
+
+enum SpeedSource : uint8_t { SPEED_AUTO = 0, SPEED_OBD = 1, SPEED_GPS = 2 };
 
 extern Settings gSettings;
 

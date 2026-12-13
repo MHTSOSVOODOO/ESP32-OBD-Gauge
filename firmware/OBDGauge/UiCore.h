@@ -13,6 +13,7 @@
 #include "Pids.h"
 #include "LiveData.h"
 #include "Obd.h"
+#include "Input.h"
 
 // ── Colours (RGB565) ──────────────────────────────────────────────────────
 constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
@@ -117,8 +118,13 @@ public:
     virtual bool  onTouch(const TouchEvt& e) { return false; }
     virtual void  onButtonLong() {}
     virtual bool  capturesVerticalDrag() { return false; }
-    virtual bool  modal() { return false; }      // a dialog is open: no page switching
+    virtual bool  modal() { return false; }      // a dialog/focus is open: no page switching
     virtual bool  onBack() { return false; }     // BOOT short press; true = handled
+    // Encoder / buttons (ESP32-C5 build). Return true if the page used the key;
+    // otherwise turning changes page, BACK goes to the Dash, ACTION = page action.
+    virtual bool  onKey(Key k) { return false; }
+    // "Not connected" box: 0 none, 1 centre, 2 small banner bottom-left.
+    virtual uint8_t overlay() { return 1; }
 };
 
 // ── Shared helpers (Pages.cpp) ────────────────────────────────────────────
@@ -137,6 +143,9 @@ extern LGFX_Gauge* gLcd;
 const ChannelValue& uiValue(Channel ch);
 const ObdStatus&    uiStatus();
 bool     uiFresh(Channel ch, uint32_t maxAgeMs);
+// Speed shown on the Dash / used by the Perf timer: GPS or OBD (Settings).
+Channel  uiSpeedChannel();
+inline bool uiUsingGpsSpeed() { return uiSpeedChannel() == CH_GPS_SPEED; }
 uint32_t uiNow();
 bool     uiBlink(uint16_t periodMs);       // square wave for flashing things
 void     uiRequestRedraw();

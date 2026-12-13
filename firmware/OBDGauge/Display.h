@@ -58,12 +58,13 @@ public:
         {
             auto cfg = _light.config();
             cfg.pin_bl      = PIN_LCD_BL;
-            cfg.freq        = 12000;
+            cfg.freq        = LCD_BL_FREQ;
             cfg.pwm_channel = 7;
             cfg.invert      = false;
             _light.config(cfg);
             panel->setLight(&_light);
         }
+#if HAS_TOUCH
         if (withTouch) {
             auto cfg = _touch.config();
             cfg.x_min      = 300;
@@ -82,6 +83,9 @@ public:
             _touch.config(cfg);
             panel->setTouch(&_touch);
         }
+#else
+        (void)withTouch;
+#endif
         setPanel(panel);
     }
 };

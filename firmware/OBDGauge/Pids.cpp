@@ -28,6 +28,8 @@ const ChannelDef kChannels[CH_COUNT] = {
     /* CH_PEDAL      */ {0x49, "Accelerator pedal",     "PEDAL",  U_PERCENT,   0,   100, 0, POLL_FAST},
     /* CH_LAMBDA     */ {0x44, "Commanded lambda",      "LAMBDA", U_LAMBDA,  0.7,   1.3, 2, POLL_MED},
     /* CH_RUNTIME    */ {0x1F, "Run time since start",  "RUN",    U_SEC,       0,  3600, 0, POLL_SLOW},
+    /* CH_GPS_SPEED  */ {0xFF, "GPS speed",             "GPS SPD",U_SPEED,     0,   240, 0, POLL_FAST},
+    /* CH_GPS_SATS   */ {0xFF, "GPS satellites",        "SATS",   U_NONE,      0,    12, 0, POLL_SLOW},
 };
 
 int pidDataLen(uint8_t pid) {
