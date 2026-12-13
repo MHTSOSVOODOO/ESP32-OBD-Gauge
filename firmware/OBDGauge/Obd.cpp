@@ -4,6 +4,7 @@
 #include "LiveData.h"
 #include "Transport.h"
 #include "Net.h"
+#include "Ssm.h"
 
 namespace {
 
@@ -39,6 +40,8 @@ uint32_t s_rateCount = 0, s_rateT0 = 0;
 uint32_t s_lastMon = 0, s_lastRv = 0;
 char     s_buf[1024];
 ElmReply s_reply;                  // big; keep it off the task stack
+volatile bool s_ssmMode = false;   // talking Subaru SSM directly (no ELM327)
+ChannelMask   s_ssmSup = 0;
 
 struct Lock {
     Lock()  { xSemaphoreTake(s_lock, portMAX_DELAY); }
@@ -447,6 +450,18 @@ bool harmlessAt(const char* c) {
 }
 
 void doRaw(const char* cmd) {
+#if HAS_SSM
+    if (s_ssmMode) {
+        bool at = (cmd[0] == 'a' || cmd[0] == 'A') && (cmd[1] == 't' || cmd[1] == 'T');
+        String r = String("> ") + cmd + "\n" +
+                   (at ? String("(no ELM327 on the SSM link - send hex ECU addresses, e.g. 0E 0F)") : ssmRawRead(cmd));
+        Serial.println(r);
+        Lock l;
+        s_raw = r;
+        ++s_rawSeq;
+        return;
+    }
+#endif
     char c[48]; size_t n = 0;                   // strip spaces: "at rv" -> "ATRV"
     for (const char* p = cmd; *p && n < sizeof(c) - 1; ++p) if (*p != ' ') c[n++] = (char)toupper((unsigned char)*p);
     c[n] = 0;
@@ -479,6 +494,11 @@ void doDtcRead() {
     static DtcReport rep;
     rep = DtcReport();
     ObdState st = curState();
+    if (s_ssmMode) {
+        strlcpy(rep.message, "Codes not readable over SSM yet", sizeof rep.message);
+        finishDtc(rep);
+        return;
+    }
     if (st != OBD_RUNNING || !s_link) {
         strlcpy(rep.message, "No connection to the car", sizeof rep.message);
         finishDtc(rep);
@@ -506,6 +526,7 @@ void doDtcRead() {
 }
 
 void doDtcClear() {
+    if (s_ssmMode) { doDtcRead(); return; }
     if (curState() != OBD_RUNNING || !s_link) {
         static DtcReport rep;
         rep = DtcReport();
@@ -536,6 +557,95 @@ void processCommands() {
 // Bluetooth Classic can only be switched on or off with a reboot (its memory
 // is released at boot when it isn't used, and running it next to a Wi-Fi
 // station with power saving off is not allowed).
+void updateRate() {
+    uint32_t now = millis();
+    if (now - s_rateT0 >= 1000) {
+        float r = s_rateCount * 1000.0f / (now - s_rateT0);
+        s_rateCount = 0;
+        s_rateT0 = now;
+        Lock l;
+        s_status.rate = r;
+    }
+}
+
+#if HAS_SSM
+// ── Subaru SSM: the gauge is the scan tool, no adapter ────────────────────
+int s_ssmFails = 0;
+
+void ssmPollOnce() {
+    const uint32_t now = millis();
+    ChannelMask want = s_perf ? (chBit(CH_SPEED) | chBit(CH_RPM) | chBit(CH_COOLANT) | chBit(CH_BATTERY))
+                              : expandDependencies(s_wanted);
+    want &= s_ssmSup;
+    ChannelMask due = 0;
+    for (int i = 0; i < CH_COUNT; ++i) {
+        Channel ch = (Channel)i;
+        if ((want & chBit(ch)) && (int32_t)(now - s_lastPoll[ch]) >= (int32_t)intervalFor(ch)) due |= chBit(ch);
+    }
+    if (!due) { vTaskDelay(pdMS_TO_TICKS(5)); return; }
+    ChannelMask asked = 0;
+    ChannelMask got = ssmPoll(due, &asked);
+    for (int i = 0; i < CH_COUNT; ++i) if (asked & chBit((Channel)i)) s_lastPoll[i] = now;
+    if (!asked) { vTaskDelay(pdMS_TO_TICKS(5)); return; }
+    if (!got) {
+        if (++s_ssmFails >= SSM_MAX_FAILS) setState(OBD_SEARCHING, "ECU stopped answering");
+        return;
+    }
+    s_ssmFails = 0;
+    s_rateCount += __builtin_popcount(got & ~chBit(CH_ECU_VOLT));
+    derive(millis(), want);
+}
+
+// Runs until a relink is requested (settings changed).
+void runSsm() {
+    s_ssmMode = true;
+    s_supportedKnown = false;
+    memset(s_supported, 0, sizeof s_supported);     // fuel rate etc. come from MAF
+    {
+        Lock l;
+        char lastErr[sizeof s_status.error];
+        strlcpy(lastErr, s_status.error, sizeof lastErr);
+        s_status = ObdStatus();
+        strlcpy(s_status.error, lastErr, sizeof s_status.error);
+        strlcpy(s_status.link, "SSM", sizeof s_status.link);
+        strlcpy(s_status.detail, gSettings.ssmProto == SSMSEL_2 ? "SSM2 K-line" :
+                                 gSettings.ssmProto == SSMSEL_1 ? "SSM1" : "SSM2/SSM1 auto", sizeof s_status.detail);
+        s_status.state = OBD_SEARCHING;
+    }
+    while (!s_relink) {
+        processCommands();
+        if (curState() != OBD_RUNNING) {
+            static char map[sizeof gSettings.ssm1Map];
+            strlcpy(map, gSettings.ssm1Map, sizeof map);
+            SsmInfo info;
+            char err[48];
+            if (ssmConnect(gSettings.ssmProto, map, info, err, sizeof err)) {
+                s_ssmSup = info.supported;
+                s_ssmFails = 0;
+                memset(s_lastPoll, 0, sizeof s_lastPoll);
+                s_supportedKnown = true;
+                setState(OBD_RUNNING);
+                Lock l;
+                strlcpy(s_status.elm, info.romId, sizeof s_status.elm);
+                strlcpy(s_status.protocol, info.ssm2 ? "SSM2 4800" : "SSM1 1953", sizeof s_status.protocol);
+                if (err[0]) strlcpy(s_status.error, err, sizeof s_status.error);
+            } else {
+                s_supportedKnown = false;
+                setState(OBD_NO_ECU, err);
+                waitRetry();
+            }
+        } else {
+            ssmPollOnce();
+        }
+        updateRate();
+    }
+    ssmClose();
+    s_ssmMode = false;
+    s_supportedKnown = false;
+    s_ssmSup = 0;
+}
+#endif
+
 uint8_t usableLink(uint8_t current) {
     uint8_t want = gSettings.link;
     if ((want == LINK_BT) != (s_bootLink == LINK_BT)) {
@@ -556,6 +666,9 @@ void obdTask(void*) {
         // through options in the settings editor doesn't churn connections.
         if (!s_link) {
             curLink = usableLink(curLink);
+#if HAS_SSM
+            if (curLink == LINK_SSM) { runSsm(); continue; }   // returns on relink
+#endif
             s_link = transportCreate(curLink);
             Lock l;
             char lastErr[sizeof s_status.error];
@@ -609,15 +722,7 @@ void obdTask(void*) {
                 break;
         }
         if (!s_link) setState(OBD_LINK_FAIL);
-
-        uint32_t now = millis();
-        if (now - s_rateT0 >= 1000) {
-            float r = s_rateCount * 1000.0f / (now - s_rateT0);
-            s_rateCount = 0;
-            s_rateT0 = now;
-            Lock l;
-            s_status.rate = r;
-        }
+        updateRate();
     }
 }
 
@@ -654,6 +759,15 @@ const char* obdStateName(ObdState s) {
 bool obdChannelSupported(Channel ch) {
     if (ch == CH_GPS_SPEED || ch == CH_GPS_SATS) return HAS_GPS;
     if (!s_supportedKnown) return true;
+    if (s_ssmMode) {
+        ChannelMask sup = s_ssmSup;
+        switch (ch) {
+            case CH_BOOST:     return sup & chBit(CH_MAP);
+            case CH_FUEL_RATE: return sup & chBit(CH_MAF);
+            case CH_ECONOMY:   return (sup & chBit(CH_MAF)) && (sup & chBit(CH_SPEED));
+            default:           return sup & chBit(ch);
+        }
+    }
     switch (ch) {
         case CH_BATTERY: return true;
         case CH_GPS_SPEED:

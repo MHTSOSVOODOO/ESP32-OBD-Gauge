@@ -6,7 +6,15 @@
 Settings gSettings;
 static uint8_t s_bootLink = LINK_WIFI;     // link type this boot (Bluetooth needs a reboot)
 
-static const uint16_t SETTINGS_VERSION = 4;
+static const uint16_t SETTINGS_VERSION = 5;
+// Version 4 is version 5 without the trailing SSM fields: load it and keep the rest.
+static const size_t V4_SIZE = (offsetof(Settings, ssmProto) + alignof(Settings) - 1) & ~(alignof(Settings) - 1);
+
+#if HAS_SSM
+static const uint8_t LINK_LAST = LINK_SSM;
+#else
+static const uint8_t LINK_LAST = LINK_DEMO;
+#endif
 static const char* NVS_NS = "obdgauge";
 
 void settingsDefaults(Settings& s) {
@@ -45,6 +53,8 @@ void settingsDefaults(Settings& s) {
     s.touchCalValid = 0;
     s.speedSrc = SPEED_AUTO;
     s.gpsFast = 1;
+    s.ssmProto = 0;
+    s.ssm1Map[0] = 0;
 #if !HAS_TOUCH
     s.touch = 0;
 #endif
@@ -52,7 +62,7 @@ void settingsDefaults(Settings& s) {
 
 static void sanitize(Settings& s) {
     auto clampU8 = [](uint8_t& v, uint8_t lo, uint8_t hi) { if (v < lo) v = lo; if (v > hi) v = hi; };
-    if (s.link > LINK_DEMO) s.link = LINK_WIFI;
+    if (s.link > LINK_LAST) s.link = LINK_WIFI;
 #if !HAS_BT_CLASSIC
     if (s.link == LINK_BT) s.link = LINK_WIFI;
 #endif
@@ -68,6 +78,8 @@ static void sanitize(Settings& s) {
     if (s.touchCalValid > 2) s.touchCalValid = 0;
     if (s.speedSrc > SPEED_GPS) s.speedSrc = SPEED_AUTO;
     s.gpsFast = !!s.gpsFast;
+    if (s.ssmProto > 2) s.ssmProto = 0;
+    s.ssm1Map[sizeof s.ssm1Map - 1] = 0;
 #if !HAS_TOUCH
     s.touch = 0;
 #endif
@@ -91,16 +103,34 @@ static void sanitize(Settings& s) {
     if (strlen(s.apPass) < 8) strlcpy(s.apPass, "obdgauge", sizeof s.apPass);  // WPA2 minimum
 }
 
+// Read the stored blob into out (which must hold defaults). Accepts the
+// current version and migrates version 4.
+static bool readStored(Preferences& p, Settings& out) {
+    size_t n = p.getBytesLength("cfg");
+    if (n == sizeof(Settings)) {
+        static Settings tmp;
+        if (p.getBytes("cfg", &tmp, sizeof tmp) != sizeof tmp || tmp.version != SETTINGS_VERSION) return false;
+        out = tmp;
+        return true;
+    }
+    if (n == V4_SIZE) {
+        static Settings tmp;
+        tmp = out;                                   // defaults for the new fields
+        if (p.getBytes("cfg", &tmp, V4_SIZE) != V4_SIZE || tmp.version != 4) return false;
+        tmp.version = SETTINGS_VERSION;
+        tmp.ssmProto = out.ssmProto;                 // may have read a padding byte
+        memcpy(tmp.ssm1Map, out.ssm1Map, sizeof tmp.ssm1Map);
+        out = tmp;
+        return true;
+    }
+    return false;
+}
+
 void settingsLoad() {
     settingsDefaults(gSettings);
     Preferences p;
     if (!p.begin(NVS_NS, true)) return;
-    Settings tmp;
-    size_t n = p.getBytesLength("cfg");
-    if (n == sizeof(Settings) && p.getBytes("cfg", &tmp, sizeof tmp) == sizeof tmp &&
-        tmp.version == SETTINGS_VERSION) {
-        gSettings = tmp;
-    }
+    readStored(p, gSettings);
     p.end();
     sanitize(gSettings);
     s_bootLink = gSettings.link;
@@ -147,9 +177,8 @@ uint8_t settingsPeekLink() {
     uint8_t link = LINK_WIFI;
     Preferences p;
     if (!p.begin(NVS_NS, true)) return link;
-    if (p.getBytesLength("cfg") == sizeof(Settings) && p.getBytes("cfg", &tmp, sizeof tmp) == sizeof tmp &&
-        tmp.version == SETTINGS_VERSION && tmp.link <= LINK_DEMO)
-        link = tmp.link;
+    settingsDefaults(tmp);
+    if (readStored(p, tmp) && tmp.link <= LINK_LAST) link = tmp.link;
     p.end();
     return link;
 }
@@ -190,14 +219,19 @@ void bestsSave(const float* bests, int n) {
 #define SZ(m)  (uint16_t)sizeof(((Settings*)0)->m)
 
 #if HAS_BT_CLASSIC
-  #define LINK_OPTIONS "Wi-Fi|Bluetooth|Demo"
+  #define LINK_OPT_BASE "Wi-Fi|Bluetooth|Demo"
 #else
-  #define LINK_OPTIONS "Wi-Fi|-|Demo"
+  #define LINK_OPT_BASE "Wi-Fi|-|Demo"
+#endif
+#if HAS_SSM
+  #define LINK_OPTIONS LINK_OPT_BASE "|Subaru SSM"
+#else
+  #define LINK_OPTIONS LINK_OPT_BASE
 #endif
 
 static const Field kFields[] = {
   // key          label                  group      type       offset            size        min   max    step options                       effect      secret
-  {"link",       "Adapter link",        "Adapter", F_ENUM,  OFF(link),        1,          0,    2,     1, LINK_OPTIONS,                  FX_LINK,    false},
+  {"link",       "Adapter link",        "Adapter", F_ENUM,  OFF(link),        1,          0,    LINK_LAST, 1, LINK_OPTIONS,                  FX_LINK,    false},
   {"wifi_ssid",  "Wi-Fi SSID",          "Adapter", F_STR,   OFF(wifiSsid),    SZ(wifiSsid),0,   0,     0, nullptr,                       FX_LINK,    false},
   {"wifi_pass",  "Wi-Fi password",      "Adapter", F_STR,   OFF(wifiPass),    SZ(wifiPass),0,   0,     0, nullptr,                       FX_LINK,    true },
   {"host",       "Adapter IP",          "Adapter", F_STR,   OFF(host),        SZ(host),   0,    0,     0, nullptr,                       FX_LINK,    false},
@@ -209,6 +243,10 @@ static const Field kFields[] = {
 #endif
   {"protocol",   "OBD protocol",        "Adapter", F_ENUM,  OFF(protocol),    1,          0,    9,     1, "Auto|J1850 PWM|J1850 VPW|ISO 9141-2|KWP 5-baud|KWP fast|CAN 11/500|CAN 29/500|CAN 11/250|CAN 29/250", FX_LINK, false},
   {"fast_poll",  "Fast polling (CAN)",  "Adapter", F_BOOL,  OFF(fastPoll),    1,          0,    1,     1, nullptr,                       FX_LINK,    false},
+#if HAS_SSM
+  {"ssm_proto",  "SSM protocol",        "Subaru SSM", F_ENUM, OFF(ssmProto),  1,          0,    2,     1, "Auto|SSM2 (K-line)|SSM1",     FX_LINK,    false},
+  {"ssm1_map",   "SSM1 address map",    "Subaru SSM", F_STR, OFF(ssm1Map),    SZ(ssm1Map),0,    0,     0, nullptr,                       FX_LINK,    false},
+#endif
   {"units",      "Units",               "Display", F_ENUM,  OFF(units),       1,          0,    1,     1, "Metric|Imperial",             FX_UNITS,   false},
   {"press_unit", "Pressure unit",       "Display", F_ENUM,  OFF(pressUnit),   1,          0,    2,     1, "bar|psi|kPa",                 FX_NONE,    false},
   {"brightness", "Brightness %",        "Display", F_U8,    OFF(brightness),  1,          5,    100,   5, nullptr,                       FX_DISPLAY, false},

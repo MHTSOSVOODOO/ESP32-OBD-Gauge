@@ -16,6 +16,7 @@ static void printHelp() {
         "  get [key]           show settings (all, or one)\n"
         "  set <key> <value>   change a setting (saved immediately)\n"
         "  raw <cmd>           send to the ELM327, e.g. raw ATRV / raw 010C\n"
+        "                      SSM link: read ECU addresses, e.g. raw 0E 0F / raw 1338\n"
         "  dtc | cleardtc      read / clear trouble codes\n"
         "  codes               show the last read result\n"
         "  relink              reconnect to the adapter\n"
@@ -111,7 +112,7 @@ void consoleLoop() {
         char c = (char)Serial.read();
         if (c == '\r' || c == '\n') {
             if (s_line.length()) { exec(s_line); s_line = ""; }
-        } else if (s_line.length() < 120) {
+        } else if (s_line.length() < 220) {      // room for set ssm1_map ...
             s_line += c;
         }
     }

@@ -10,7 +10,7 @@
 #include <Arduino.h>
 #include "Pids.h"
 
-enum LinkType : uint8_t { LINK_WIFI = 0, LINK_BT = 1, LINK_DEMO = 2 };
+enum LinkType : uint8_t { LINK_WIFI = 0, LINK_BT = 1, LINK_DEMO = 2, LINK_SSM = 3 };
 enum PanelType : uint8_t { PANEL_ILI9341 = 0, PANEL_ST7789 = 1 };
 
 static const int GRID_SLOTS = 6;
@@ -60,6 +60,9 @@ struct Settings {
     // GPS (boards with a receiver)
     uint8_t  speedSrc;      // SpeedSource
     uint8_t  gpsFast;       // configure the u-blox for 5 Hz RMC+GGA
+    // Subaru SSM (added in settings version 5; older blobs are migrated)
+    uint8_t  ssmProto;      // SsmSelect: auto / SSM2 / SSM1
+    char     ssm1Map[128];  // "rpm:1338:25,speed:1336:2,..." (see README)
 };
 
 enum SpeedSource : uint8_t { SPEED_AUTO = 0, SPEED_OBD = 1, SPEED_GPS = 2 };

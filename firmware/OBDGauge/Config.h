@@ -5,6 +5,7 @@
  *
  *   ESP32  (classic, e.g. ESP32-DevKitC / WROOM-32)  -> Wi-Fi + Bluetooth Classic, touch
  *   ESP32-S3 (e.g. ESP32-S3-DevKitC-1)               -> Wi-Fi, touch
+ *   (ESP32 and ESP32-S3 can also talk Subaru SSM1/SSM2 directly: HAS_SSM)
  *   ESP32-C5 (the ESP32-C5 Wardriver prototype)      -> Wi-Fi, rotary encoder + 3 buttons,
  *                                                       u-blox GPS for speed
  *
@@ -38,6 +39,12 @@
   #define PIN_SD_CS        4     // reserved for future logging
   #define PIN_BUTTON       0     // on-board BOOT button (active low)
   #define PIN_BUZZER      25     // optional active buzzer (HIGH = on); -1 to disable
+  // Subaru SSM on UART2 (optional, see README "Subaru SSM"). GPIO16/17 are
+  // free on WROOM modules (WROVER uses them for PSRAM).
+  #define PIN_SSM1_TX     17     // -> 74AHCT1G125 -> ECU SSM1 RX (5 V)
+  #define PIN_SSM1_RX     16     // <- Schottky + pull-up <- ECU SSM1 TX
+  #define PIN_SSM2_TX     22     // -> L9637D TX (pin 4)
+  #define PIN_SSM2_RX     21     // <- Schottky + pull-up <- L9637D RX (pin 1)
 #elif defined(CONFIG_IDF_TARGET_ESP32S3)
   // ESP32-S3-DevKitC-1. Display on FSPI's IOMUX pins. Avoids the USB pins
   // (19/20), octal-PSRAM pins (35-37), strapping pins (3/45/46) and the RGB LED (48).
@@ -55,6 +62,11 @@
   #define PIN_SD_CS        4
   #define PIN_BUTTON       0
   #define PIN_BUZZER      15
+  // Subaru SSM on UART2 (optional, see README "Subaru SSM")
+  #define PIN_SSM1_TX     17     // -> 74AHCT1G125 -> ECU SSM1 RX (5 V)
+  #define PIN_SSM1_RX     18     // <- Schottky + pull-up <- ECU SSM1 TX
+  #define PIN_SSM2_TX     16     // -> L9637D TX (pin 4)
+  #define PIN_SSM2_RX     21     // <- Schottky + pull-up <- L9637D RX (pin 1)
 #elif defined(CONFIG_IDF_TARGET_ESP32C5)
   // ESP32-C5 Wardriver prototype (ESP32-C5-DevKitC-1 V2.0), wired exactly as
   // in the ESP32-Wardriving project (its Config.h / LGFX_Config.h):
@@ -104,6 +116,12 @@
   #define HAS_ENCODER 0
 #endif
 
+#ifdef PIN_SSM2_TX
+  #define HAS_SSM 1               // Subaru Select Monitor (SSM1 + SSM2) link
+#else
+  #define HAS_SSM 0
+#endif
+
 // Bluetooth Classic SPP only exists on the original ESP32.
 #if defined(CONFIG_IDF_TARGET_ESP32) && defined(CONFIG_BT_ENABLED) && defined(CONFIG_BLUEDROID_ENABLED)
   #define HAS_BT_CLASSIC 1
@@ -142,6 +160,11 @@
 #define ELM_LINK_TIMEOUT_MS   12000  // Wi-Fi join / BT connect
 #define ELM_MAX_TIMEOUTS          4  // consecutive timeouts before relinking
 #define ELM_RETRY_MS           3000
+
+// ── Subaru SSM timing ─────────────────────────────────────────────────────
+#define SSM2_REPLY_TIMEOUT_MS  600   // whole request: echo + ECU reply at 4800 baud
+#define SSM1_FRAME_TIMEOUT_MS  400   // wait for two frames of a new address
+#define SSM_MAX_FAILS            6   // unanswered requests before searching again
 
 // ── Web / setup access point ─────────────────────────────────────────────
 #define AP_SSID_PREFIX  "OBD-Gauge"

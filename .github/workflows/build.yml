@@ -27,7 +27,7 @@ jobs:
           g++ -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined \
             -Ifirmware/OBDGauge -o test_parse tests/test_parse.cpp \
             firmware/OBDGauge/ElmParse.cpp firmware/OBDGauge/Pids.cpp firmware/OBDGauge/ElmSim.cpp firmware/OBDGauge/Perf.cpp \
-            firmware/OBDGauge/Nmea.cpp
+            firmware/OBDGauge/Nmea.cpp firmware/OBDGauge/SsmProto.cpp
           ./test_parse
 
   build:
