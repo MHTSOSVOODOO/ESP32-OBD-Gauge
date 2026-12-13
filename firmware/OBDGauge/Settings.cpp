@@ -6,7 +6,7 @@
 Settings gSettings;
 static uint8_t s_bootLink = LINK_WIFI;     // link type this boot (Bluetooth needs a reboot)
 
-static const uint16_t SETTINGS_VERSION = 3;
+static const uint16_t SETTINGS_VERSION = 4;
 static const char* NVS_NS = "obdgauge";
 
 void settingsDefaults(Settings& s) {
@@ -43,6 +43,11 @@ void settingsDefaults(Settings& s) {
     s.apEnabled = 1;
     strlcpy(s.apPass, "obdgauge", sizeof s.apPass);
     s.touchCalValid = 0;
+    s.speedSrc = SPEED_AUTO;
+    s.gpsFast = 1;
+#if !HAS_TOUCH
+    s.touch = 0;
+#endif
 }
 
 static void sanitize(Settings& s) {
@@ -61,6 +66,11 @@ static void sanitize(Settings& s) {
     s.fastPoll = !!s.fastPoll; s.flip = !!s.flip; s.invert = !!s.invert; s.touch = !!s.touch;
     s.buzzer = !!s.buzzer; s.apEnabled = !!s.apEnabled;
     if (s.touchCalValid > 2) s.touchCalValid = 0;
+    if (s.speedSrc > SPEED_GPS) s.speedSrc = SPEED_AUTO;
+    s.gpsFast = !!s.gpsFast;
+#if !HAS_TOUCH
+    s.touch = 0;
+#endif
     if (s.coolantWarn < 60 || s.coolantWarn > 130) s.coolantWarn = 105;
     if (s.oilWarn < 0 || s.oilWarn > 160) s.oilWarn = 130;
     else if (s.oilWarn > 0 && s.oilWarn < 80) s.oilWarn = 80;     // 0 = alarm off
@@ -205,7 +215,9 @@ static const Field kFields[] = {
   {"flip",       "Rotate 180",          "Display", F_BOOL,  OFF(flip),        1,          0,    1,     1, nullptr,                       FX_DISPLAY, false},
   {"panel",      "Panel driver",        "Display", F_ENUM,  OFF(panel),       1,          0,    1,     1, "ILI9341|ST7789",              FX_REBOOT,  false},
   {"invert",     "Invert colours",      "Display", F_BOOL,  OFF(invert),      1,          0,    1,     1, nullptr,                       FX_DISPLAY, false},
+#if HAS_TOUCH
   {"touch",      "Touch panel",         "Display", F_BOOL,  OFF(touch),       1,          0,    1,     1, nullptr,                       FX_REBOOT,  false},
+#endif
   {"rpm_max",    "Tacho max rpm",       "Gauge",   F_U16,   OFF(rpmMax),      2,          3000, 12000, 500, nullptr,                     FX_NONE,    false},
   {"redline",    "Redline rpm",         "Gauge",   F_U16,   OFF(redline),     2,          2000, 12000, 100, nullptr,                     FX_NONE,    false},
   {"shift_rpm",  "Shift light rpm",     "Gauge",   F_U16,   OFF(shiftRpm),    2,          1000, 12000, 100, nullptr,                     FX_NONE,    false},
@@ -225,6 +237,10 @@ static const Field kFields[] = {
   {"grid6",      "Grid tile 6",         "Layout",  F_CHANNEL,OFF(gridSlots)+5,1,          0,    CH_COUNT-1, 1, nullptr,                FX_NONE,    false},
   {"graph",      "Graph channel",       "Layout",  F_CHANNEL,OFF(graphCh),    1,          0,    CH_COUNT-1, 1, nullptr,                FX_NONE,    false},
   {"start_page", "Start page",          "Layout",  F_ENUM,  OFF(startPage),   1,          0,    4,     1, "Dash|Grid|Graph|Perf|Codes",  FX_NONE,    false},
+#if HAS_GPS
+  {"speed_src",  "Speed source",        "GPS",     F_ENUM,  OFF(speedSrc),    1,          0,    2,     1, "Auto (GPS if fix)|OBD|GPS",   FX_NONE,    false},
+  {"gps_fast",   "GPS 5 Hz mode",       "GPS",     F_BOOL,  OFF(gpsFast),     1,          0,    1,     1, nullptr,                       FX_REBOOT,  false},
+#endif
   {"ap",         "Setup Wi-Fi hotspot", "Network", F_BOOL,  OFF(apEnabled),   1,          0,    1,     1, nullptr,                       FX_REBOOT,  false},
   {"ap_pass",    "Hotspot password",    "Network", F_STR,   OFF(apPass),      SZ(apPass), 8,    0,     0, nullptr,                       FX_REBOOT,  true },
 };

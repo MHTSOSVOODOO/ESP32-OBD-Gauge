@@ -652,9 +652,12 @@ const char* obdStateName(ObdState s) {
 }
 
 bool obdChannelSupported(Channel ch) {
+    if (ch == CH_GPS_SPEED || ch == CH_GPS_SATS) return HAS_GPS;
     if (!s_supportedKnown) return true;
     switch (ch) {
         case CH_BATTERY: return true;
+        case CH_GPS_SPEED:
+        case CH_GPS_SATS: return HAS_GPS;
         case CH_BOOST:   return pidSupported(s_supported, 0x0B);
         case CH_FUEL_RATE:
             return pidSupported(s_supported, 0x5E) || pidSupported(s_supported, 0x10);

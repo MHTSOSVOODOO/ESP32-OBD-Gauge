@@ -1,6 +1,6 @@
 // Host-side unit tests for the protocol code (no ESP32 needed).
 //   (from the repo root)
-//   g++ -std=c++17 -Ifirmware/OBDGauge -o test_parse tests/test_parse.cpp firmware/OBDGauge/{ElmParse,Pids,ElmSim,Perf}.cpp && ./test_parse
+//   g++ -std=c++17 -Ifirmware/OBDGauge -o test_parse tests/test_parse.cpp firmware/OBDGauge/{ElmParse,Pids,ElmSim,Perf,Nmea}.cpp && ./test_parse
 #include <cstdio>
 #include <cstring>
 #include <cmath>
@@ -8,6 +8,8 @@
 #include "Pids.h"
 #include "ElmSim.h"
 #include "Perf.h"
+#include "Nmea.h"
+#include <string>
 
 static int g_fail = 0, g_pass = 0;
 #define CHECK(c) do { if (c) ++g_pass; else { ++g_fail; std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -230,10 +232,55 @@ static void testSimShortCommand() {
     CHECK(strstr(out, "?") != nullptr);
 }
 
+// ── NMEA / GPS ────────────────────────────────────────────────────────────
+static std::string nmea(const char* body) {
+    unsigned char sum = 0;
+    for (const char* p = body; *p; ++p) sum ^= (unsigned char)*p;
+    char tail[8]; std::snprintf(tail, sizeof tail, "*%02X\r\n", sum);
+    return std::string("$") + body + tail;
+}
+static NmeaParser::Sentence feedAll(NmeaParser& p, const std::string& s) {
+    NmeaParser::Sentence last = NmeaParser::NONE;
+    for (char c : s) { auto r = p.feed(c); if (r != NmeaParser::NONE) last = r; }
+    return last;
+}
+
+static void testNmea() {
+    NmeaParser p;
+    CHECK(feedAll(p, nmea("GPRMC,123519.20,A,4807.038,N,01131.000,E,054.0,084.4,230394,003.1,W")) == NmeaParser::RMC);
+    CHECK(p.rmcValid);
+    NEAR(p.speedKmh, 100.008f, 0.01f);                 // 54 kn
+    CHECK(p.utcMs == (12 * 3600 + 35 * 60 + 19) * 1000u + 200u);
+    NEAR(p.lat, 48.1173, 1e-4); NEAR(p.lon, 11.5167, 1e-4);
+    CHECK(feedAll(p, nmea("GNGGA,123519.20,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,")) == NmeaParser::GGA);
+    CHECK(p.sats == 8 && p.fixQuality == 1);
+    NEAR(p.altM, 545.4f, 0.01f);
+    // no fix: status V, empty fields
+    CHECK(feedAll(p, nmea("GPRMC,000001.00,V,,,,,,,,,,N")) == NmeaParser::RMC);
+    CHECK(!p.rmcValid && p.timeValid);
+    // bad checksum ignored
+    std::string bad = nmea("GPRMC,123520.00,A,4807.038,N,01131.000,E,010.0,084.4,230394,,");
+    bad[bad.size() - 4] = bad[bad.size() - 4] == '0' ? '1' : '0';
+    uint32_t before = p.badChecksums;
+    CHECK(feedAll(p, bad) == NmeaParser::NONE && p.badChecksums == before + 1);
+    // other sentences / garbage don't break it
+    CHECK(feedAll(p, nmea("GPGSV,3,1,11,03,03,111,00,04,15,270,00,06,01,010,00,13,06,292,00")) == NmeaParser::NONE);
+    CHECK(feedAll(p, "\xff\x00garbage$$GP\r\n") == NmeaParser::NONE);
+    CHECK(feedAll(p, nmea("GPRMC,235959.80,A,4807.038,N,01131.000,E,000.0,,230394,,")) == NmeaParser::RMC);
+    NEAR(p.speedKmh, 0.0f, 0.001f);
+
+    GpsClock clk;
+    uint64_t a = clk.update(86399800u);                 // 23:59:59.8
+    uint64_t b = clk.update(0u);                        // 00:00:00.0
+    CHECK(b - a == 200);
+    CHECK(clk.update(0u) == b);                         // repeated time: no step back
+}
+
 int main() {
     testSingle(); testSearchingAndTwoEcus(); testMultiFrameMultiPid(); testStatuses();
     testSupported(); testDtcs(); testMisc(); testPidDecode(); testSimRoundTrip(); testPerf();
     testInterleavedEcus(); testStrayContinuation(); testProtocolWithEcho(); testPerfGaps(); testSimShortCommand();
+    testNmea();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

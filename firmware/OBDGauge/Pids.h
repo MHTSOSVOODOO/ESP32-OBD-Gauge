@@ -38,6 +38,8 @@ enum Channel : uint8_t {
     CH_PEDAL,
     CH_LAMBDA,      // PID 44 commanded equivalence ratio
     CH_RUNTIME,
+    CH_GPS_SPEED,   // from the GPS receiver (ESP32-C5 build)
+    CH_GPS_SATS,
     CH_COUNT
 };
 

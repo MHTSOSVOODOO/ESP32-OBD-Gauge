@@ -4,6 +4,7 @@
 #include "LiveData.h"
 #include "Obd.h"
 #include "Net.h"
+#include "Gps.h"
 #include <WebServer.h>
 
 static WebServer* s_srv = nullptr;
@@ -59,7 +60,7 @@ async function save(){const fd=new FormData($('#cfg')),p=new URLSearchParams();
 for(const f of fields){if(f.type=='bool')p.append(f.key,fd.get(f.key)?'1':'0');else p.append(f.key,fd.get(f.key)??'');if(fd.get(f.key+'__clear'))p.append(f.key+'__clear','1')}
 const r=await post('/api/set',p.toString());$('#msg').textContent=r.ok?(r.reboot?'Saved - reboot to apply':'Saved'):'Not saved: '+r.errors.join(', ');setTimeout(()=>$('#msg').textContent='',5000);loadCfg()}
 async function live(){try{const d=await j('/api/live');const s=d.status;
-$('#st').innerHTML=`${esc(s.link)}: <b>${esc(s.state)}</b>${s.rate?` &middot; ${s.rate} PID/s`:''}<br>${esc(s.elm)} ${esc(s.protocol)}${s.mil?' <span class=mil>&#9679; MIL</span>':''}`;
+$('#st').innerHTML=`${esc(s.link)}: <b>${esc(s.state)}</b>${s.rate?` &middot; ${s.rate} PID/s`:''}<br>${esc(s.elm)} ${esc(s.protocol)}${s.mil?' <span class=mil>&#9679; MIL</span>':''}${s.gps?` &middot; GPS ${s.gps.fix?s.gps.sats+' sats':'no fix'}`:''}`;
 $('#live').innerHTML=d.ch.map(c=>`<div class="tile"><small>${esc(c.name)}</small><span>${c.v??'--'}</span><em>${esc(c.u)}</em></div>`).join('')}catch(e){$('#st').textContent='offline'}}
 function showDtc(d){$('#dtcmsg').innerHTML=(d.busy?'Working...':esc(d.message||'-'))+(d.milKnown?` &middot; MIL ${d.milOn?'<span class=mil>ON</span>':'off'}`:'');
 $('#codes').innerHTML=d.codes.map(c=>`<span class="${c.k==3?'':'p'}">${c.c} <small>${c.k==3?'stored':c.k==7?'pending':'permanent'}</small></span>`).join('')}
@@ -158,13 +159,23 @@ static void handleSet() {
     s_srv->send(200, "application/json", o);
 }
 
+static String gpsJson() {
+#if HAS_GPS
+    GpsStatus g = gpsStatus();
+    return String(",\"gps\":{\"data\":") + (g.data ? "true" : "false") + ",\"fix\":" + (g.fix ? "true" : "false") +
+           ",\"sats\":" + g.sats + ",\"hz\":" + String(g.rateHz, 1) + "}";
+#else
+    return String();
+#endif
+}
+
 static void handleLive() {
     ObdStatus st = obdStatus();
     const DisplayUnits u = settingsUnits();
     String o = "{\"status\":{\"link\":\"" + String(st.link) + "\",\"state\":\"" + obdStateName(st.state) +
                "\",\"error\":\"" + jsonEscape(st.error) + "\",\"elm\":\"" + jsonEscape(st.elm) +
                "\",\"protocol\":\"" + jsonEscape(st.protocol) + "\",\"rate\":" + String(st.rate, 0) +
-               ",\"mil\":" + (st.milKnown && st.milOn ? "true" : "false") + ",\"heap\":" + ESP.getFreeHeap() + "},\"ch\":[";
+               ",\"mil\":" + (st.milKnown && st.milOn ? "true" : "false") + ",\"heap\":" + ESP.getFreeHeap() + gpsJson() + "},\"ch\":[";
     bool first = true;
     for (int i = 0; i < CH_COUNT; ++i) {
         Channel ch = (Channel)i;

@@ -1,6 +1,6 @@
 # OBD Gauge
 
-An open-source OBD-II gauge for the **ESP32** and **ESP32-S3** on a cheap **2.4"/2.8" 240×320 SPI TFT**
+An open-source OBD-II gauge for the **ESP32**, **ESP32-S3** and **ESP32-C5** on a cheap **2.4"/2.8" 240×320 SPI TFT**
 (ILI9341 or ST7789, XPT2046 touch). It talks to an **ELM327** adapter over **Wi-Fi** (both chips) or
 **Bluetooth Classic** (original ESP32 only) and shows live engine data, a 60 s graph, an acceleration timer
 and your trouble codes.
@@ -70,6 +70,38 @@ On these modules the **J1** pad is bridged for a 3.3 V supply and left open for 
 Pins are in [`firmware/OBDGauge/Config.h`](firmware/OBDGauge/Config.h) if you need to change them.
 The **BOOT** button on the dev board is used as a page button (short press: next page; long press: page action).
 
+### ESP32-C5 Wardriver build
+
+A third build runs on the **ESP32-C5 Wardriver** prototype hardware (from the ESP32-Wardriving project)
+without any rewiring: same display, SD, GPS, encoder and button pins.
+
+| Part | ESP32-C5 GPIO |
+|---|---|
+| TFT (ILI9341) CS / DC / RESET | 8 / 9 / tied to 3V3 |
+| SCK / MOSI / MISO (shared with microSD) | 6 / 10 / 1 |
+| Backlight | 0 |
+| microSD CS | 3 (held high; the card isn't used) |
+| GPS (u-blox NEO-6M, 9600 baud) TX → / ← RX | 13 / 14 |
+| Encoder A / B | 2 / 7 |
+| Encoder push (SELECT) / BACK / ACTION | 25 / 26 / 15 |
+
+What's different on this build:
+
+- **Controls:** turn the encoder to change page. **SELECT** on Dash/Grid picks a tile (turn to move,
+  SELECT again to change its channel, ACTION resets its min/max, BACK steps out). On Graph, SELECT then
+  turn changes the channel. On Perf, SELECT re-arms (hold it to clear the best times). On Codes,
+  SELECT reads and ACTION twice clears. On Settings, turn moves the highlight and SELECT opens a row.
+  **BACK** always closes a dialog or goes to the Dash.
+- **GPS speed:** *Settings → Speed source* is **Auto** by default — GPS speed when the receiver has a fix,
+  otherwise OBD speed. The Perf timer then times on the GPS's own time-of-fix (exact 200 ms steps) and
+  works even with no OBD adapter. **GPS speed** and **GPS satellites** are also available as tile/graph
+  channels, and the status bar shows `G<sats>` (green with a fix).
+- **GPS 5 Hz mode** (on by default) sets the receiver to 5 Hz, the automotive model and RMC+GGA only.
+  This is done in the module's RAM only — nothing is saved, so a power cycle hands it back to the
+  wardriving firmware exactly as it was.
+- No Bluetooth Classic on the C5 (use a Wi-Fi ELM327); no touch panel.
+- Flash and use the serial console over the **UART-bridge USB port** (the GPS uses the native-USB pins).
+
 ## Flashing
 
 ### From the browser (easiest)
@@ -95,7 +127,8 @@ arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=huge_app firmware/O
 arduino-cli upload  --fqbn esp32:esp32:esp32:PartitionScheme=huge_app -p COM5 firmware/OBDGauge
 ```
 
-Use `esp32:esp32:esp32s3:PartitionScheme=huge_app` for the S3.
+Use `esp32:esp32:esp32s3:PartitionScheme=huge_app` for the S3, or `esp32:esp32:esp32c5:PartitionScheme=huge_app`
+for the C5 Wardriver (board "ESP32C5 Dev Module" in the IDE).
 
 ## First run
 
@@ -140,6 +173,8 @@ firmware/OBDGauge/   Arduino sketch
   Pids.*             channel table, PID decoding, unit conversion                 [pure C++]
   ElmSim.*           simulated ELM327 + car for Demo mode and tests              [pure C++]
   Perf.*             acceleration timer                                          [pure C++]
+  Nmea.*             NMEA RMC/GGA parser + GPS clock                             [pure C++]
+  Gps.*, Input.*     GPS speed task, rotary encoder + buttons (ESP32-C5 build)
   Transport.*        Wi-Fi TCP / Bluetooth SPP / Demo links
   Ui*, Pages.cpp, PageSettings.cpp   strip renderer, input, pages
   WebUi.*, Console.*, Settings.*, Net.*, LiveData.*
@@ -151,7 +186,7 @@ Host tests (any Linux/macOS/WSL box with g++):
 
 ```bash
 g++ -std=c++17 -Ifirmware/OBDGauge -o test_parse tests/test_parse.cpp \
-  firmware/OBDGauge/{ElmParse,Pids,ElmSim,Perf}.cpp && ./test_parse
+  firmware/OBDGauge/{ElmParse,Pids,ElmSim,Perf,Nmea}.cpp && ./test_parse
 ```
 
 GitHub Actions runs the host tests, builds both firmware images and publishes the web flasher on every push

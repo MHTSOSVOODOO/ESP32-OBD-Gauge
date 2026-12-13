@@ -4,6 +4,8 @@
 #include "Settings.h"
 #include "Obd.h"
 #include "Net.h"
+#include "Gps.h"
+#include "Input.h"
 #include <initializer_list>
 
 LGFX_Gauge* gLcd = nullptr;
@@ -26,6 +28,7 @@ bool     s_touchOn = false;        // decided at boot (the setting needs a reboo
 // per-frame snapshot
 ChannelValue s_snap[CH_COUNT];
 ObdStatus    s_snapStatus;
+GpsStatus    s_gps;
 
 // touch tracking
 bool     s_touchDown = false;
@@ -67,6 +70,7 @@ void buzzerTick() {
 void takeSnapshot() {
     for (int i = 0; i < CH_COUNT; ++i) s_snap[i] = gLive.get((Channel)i);
     s_snapStatus = obdStatus();
+    s_gps = gpsStatus();
     s_now = millis();              // after the copy: no stamp is newer than s_now
 }
 
@@ -146,16 +150,37 @@ void drawStatus(Gc& g) {
         char n[12]; snprintf(n, sizeof n, "MIL %u", st.dtcCount);
         g.text(n, 152, 2, F_SMALL, col::AMBER);
     }
-    char right[32];
+    char right[40];
     if (st.state == OBD_RUNNING) snprintf(right, sizeof right, "%s %.0f/s", st.link, st.rate);
     else snprintf(right, sizeof right, "%s", obdStateName(st.state));
+#if HAS_GPS
+    {
+        // GPS indicator left of the link text: "G8" green with a fix, grey without
+        const GpsStatus& gs = s_gps;
+        char gtxt[8];
+        snprintf(gtxt, sizeof gtxt, gs.data ? "G%u" : "G-", gs.sats);
+        int rw = g.textWidth(right, F_SMALL);
+        g.text(gtxt, SCR_W - 22 - rw, 2, F_SMALL, gs.fix ? col::GREEN : col::FAINT, top_right);
+    }
+#endif
     g.text(right, SCR_W - 16, 2, F_SMALL, col::DIM, top_right);
 }
 
 // Connection overlay when there's no data yet (shown on data pages).
-void drawConnOverlay(Gc& g) {
+void drawConnOverlay(Gc& g, uint8_t style) {
     const ObdStatus& st = s_snapStatus;
-    if (st.state == OBD_RUNNING) return;
+    if (st.state == OBD_RUNNING || style == 0) return;
+    if (style == 2) {                                   // compact banner, bottom-left
+        const int x = 4, y = 200, w = 204, h = 36;
+        if (!g.vis(y, h)) return;
+        g.fillRound(x, y, w, h, 6, col::PANEL2);
+        g.drawRound(x, y, w, h, 6, st.state == OBD_LINK_FAIL ? col::RED : col::AMBER);
+        char l1[48];
+        snprintf(l1, sizeof l1, "OBD %s: %s", st.link, obdStateName(st.state));
+        g.text(l1, x + 8, y + 3, F_SMALL, col::TEXT);
+        g.text(st.error[0] ? st.error : st.detail, x + 8, y + 18, F_SMALL, col::DIM);
+        return;
+    }
     const int x = 30, y = 92, w = 260, h = 64;
     if (!g.vis(y, h)) return;
     g.fillRound(x, y, w, h, 8, col::PANEL2);
@@ -181,7 +206,7 @@ void renderFrame() {
         sp.fillScreen(col::BG);
         p->draw(g);
         drawStatus(g);
-        if (s_page <= 3) drawConnOverlay(g);
+        drawConnOverlay(g, p->overlay());
         gLcd->pushImageDMA(0, y0, SCR_W, s_stripH, (const lgfx::swap565_t*)sp.getBuffer());
     }
     gLcd->endWrite();
@@ -261,6 +286,19 @@ void pollButton() {
 #endif
 }
 
+void handleKey(Key k) {
+    Page* p = s_pages[s_page];
+    s_redraw = true;
+    if (p->onKey(k)) return;
+    switch (k) {
+        case KEY_CW:     if (!p->modal()) uiGotoPage((s_page + 1) % PAGE_COUNT); break;
+        case KEY_CCW:    if (!p->modal()) uiGotoPage((s_page + PAGE_COUNT - 1) % PAGE_COUNT); break;
+        case KEY_BACK:   if (!p->onBack()) uiGotoPage(0); break;
+        case KEY_ACTION: p->onButtonLong(); break;
+        default: break;
+    }
+}
+
 bool buttonDown() {
 #if PIN_BUTTON >= 0
     return digitalRead(PIN_BUTTON) == LOW;
@@ -293,6 +331,14 @@ uint32_t frameSignature(ChannelMask wanted) {
 // ── Public helpers ───────────────────────────────────────────────────────
 const ChannelValue& uiValue(Channel ch) { return s_snap[ch < CH_COUNT ? ch : 0]; }
 const ObdStatus&    uiStatus() { return s_snapStatus; }
+
+Channel uiSpeedChannel() {
+#if HAS_GPS
+    if (gSettings.speedSrc == SPEED_GPS) return CH_GPS_SPEED;
+    if (gSettings.speedSrc == SPEED_AUTO && s_gps.fix) return CH_GPS_SPEED;
+#endif
+    return CH_SPEED;
+}
 bool uiFresh(Channel ch, uint32_t maxAgeMs) { return liveFresh(uiValue(ch), s_now, maxAgeMs); }
 uint32_t uiNow() { return s_now; }
 bool uiBlink(uint16_t period) { return (s_now / (period / 2)) & 1; }
@@ -403,6 +449,11 @@ void uiBegin() {
 #if PIN_BUTTON >= 0
     pinMode(PIN_BUTTON, INPUT_PULLUP);
 #endif
+#if PIN_SD_CS >= 0
+    pinMode(PIN_SD_CS, OUTPUT);            // keep the (shared-bus) SD card deselected
+    digitalWrite(PIN_SD_CS, HIGH);
+#endif
+    inputBegin();
     gLcd = new LGFX_Gauge(gSettings.panel, gSettings.touch);
     gLcd->init();
     s_touchOn = gSettings.touch && gLcd->touch();
@@ -450,6 +501,7 @@ void uiLoop() {
     buzzerTick();
     pollTouch();
     pollButton();
+    for (Key k; (k = inputPoll()) != KEY_NONE;) handleKey(k);
     gLive.tickHistory(now);
 
     Page* p = s_pages[s_page];

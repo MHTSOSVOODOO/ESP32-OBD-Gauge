@@ -4,6 +4,7 @@
 #include "LiveData.h"
 #include "Obd.h"
 #include "Net.h"
+#include "Gps.h"
 
 static String s_line;
 
@@ -18,6 +19,7 @@ static void printHelp() {
         "  dtc | cleardtc      read / clear trouble codes\n"
         "  codes               show the last read result\n"
         "  relink              reconnect to the adapter\n"
+        "  gps                 GPS receiver status\n"
         "  reboot | factory    restart / reset all settings\n"));
 }
 
@@ -88,6 +90,17 @@ static void exec(String line) {
     }
     else if (cmd == "cleardtc") { obdClearDtcs(); Serial.println("clearing..."); }
     else if (cmd == "relink") obdRelink();
+    else if (cmd == "gps") {
+#if HAS_GPS
+        GpsStatus g = gpsStatus();
+        ChannelValue v = gLive.get(CH_GPS_SPEED);
+        Serial.printf("data=%d fix=%d sats=%u hdop=%.1f rate=%.1f Hz checksums ok=%lu bad=%lu speed=%.1f km/h\n",
+                      g.data, g.fix, g.sats, g.hdop, g.rateHz, (unsigned long)g.good, (unsigned long)g.bad,
+                      v.valid() ? v.value : 0.0f);
+#else
+        Serial.println("no GPS on this board");
+#endif
+    }
     else if (cmd == "reboot") { settingsSave(); ESP.restart(); }
     else if (cmd == "factory") { settingsDefaults(gSettings); settingsSave(); ESP.restart(); }
     else Serial.println("unknown command, type help");

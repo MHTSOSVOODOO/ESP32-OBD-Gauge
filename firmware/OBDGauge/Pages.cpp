@@ -3,6 +3,7 @@
 #include "Settings.h"
 #include "Obd.h"
 #include "Perf.h"
+#include "Gps.h"
 
 // ── Shared helpers ───────────────────────────────────────────────────────
 bool fmtChannel(Channel ch, char* out, size_t cap, const char** unit, float* dispValue) {
@@ -141,21 +142,66 @@ static bool inRect(const TouchEvt& e, int x, int y, int w, int h) {
     return e.x >= x && e.x < x + w && e.y >= y && e.y < y + h;
 }
 
+// Encoder focus over configurable tiles: SELECT picks a tile and turning moves
+// between tiles; SELECT again edits it (turning changes its channel); ACTION
+// resets that tile's min/max; BACK steps out.
+struct TileFocus {
+    int8_t idx = -1;
+    bool   edit = false;
+    bool active() const { return idx >= 0; }
+    void reset() { idx = -1; edit = false; }
+    bool key(Key k, uint8_t* slots, int n) {
+        if (idx < 0) {
+            if (k == KEY_SELECT) { idx = 0; return true; }
+            return false;
+        }
+        if (edit) {
+            if (k == KEY_CW || k == KEY_CCW) {
+                slots[idx] = nextChannel((Channel)slots[idx], k == KEY_CW ? 1 : -1);
+                settingsSaveLater();
+            } else if (k == KEY_SELECT || k == KEY_BACK) {
+                edit = false;
+            }
+            return true;
+        }
+        switch (k) {
+            case KEY_CW:     idx = (int8_t)((idx + 1) % n); break;
+            case KEY_CCW:    idx = (int8_t)((idx + n - 1) % n); break;
+            case KEY_SELECT: edit = true; break;
+            case KEY_BACK:   reset(); break;
+            case KEY_ACTION: gLive.resetMinMax((Channel)slots[idx]); break;
+            default: break;
+        }
+        return true;
+    }
+    void outline(Gc& g, int i, int x, int y, int w, int h) const {
+        if (i != idx) return;
+        uint16_t c = edit ? col::AMBER : col::ACCENT;
+        g.drawRound(x, y, w, h, 6, c);
+        g.drawRound(x + 1, y + 1, w - 2, h - 2, 5, c);
+    }
+};
+
 // ── Dash: segmented tacho + speed + three tiles ──────────────────────────
 class DashPage : public Page {
     float _rpm = 0;
     bool  _anim = false;
+    TileFocus _focus;
     static const int CX = 106, CY = 134, R1 = 102, R0 = 84;
     static const int TX = 214, TW = 104, TH = 70;
 
 public:
     const char* title() override { return "Dash"; }
     ChannelMask wanted() override {
-        ChannelMask m = chBit(CH_RPM) | chBit(CH_SPEED);
+        ChannelMask m = chBit(CH_RPM) | chBit(CH_SPEED) | chBit(uiSpeedChannel());
         for (uint8_t c : gSettings.mainSlots) m |= chBit((Channel)c);
         return m;
     }
     bool animating() override { return _anim; }
+    uint8_t overlay() override { return 2; }
+    void enter() override { _focus.reset(); }
+    bool modal() override { return _focus.active(); }
+    bool onKey(Key k) override { return _focus.key(k, gSettings.mainSlots, MAIN_SLOTS); }
 
     void update(uint32_t now) override {
         const ChannelValue& r = uiValue(CH_RPM);
@@ -168,8 +214,10 @@ public:
 
     void draw(Gc& g) override {
         if (g.vis(CY - R1 - 6, 2 * R1 + 12)) drawTacho(g);
-        for (int i = 0; i < MAIN_SLOTS; ++i)
+        for (int i = 0; i < MAIN_SLOTS; ++i) {
             drawTile(g, TX, 20 + i * (TH + 4), TW, TH, (Channel)gSettings.mainSlots[i], false);
+            _focus.outline(g, i, TX, 20 + i * (TH + 4), TW, TH);
+        }
     }
 
     void drawTacho(Gc& g) {
@@ -201,10 +249,13 @@ public:
         }
 
         char sp[12]; const char* unit;
-        bool ok = fmtChannel(CH_SPEED, sp, sizeof sp, &unit);
+        bool ok = fmtChannel(uiSpeedChannel(), sp, sizeof sp, &unit);
         if (ok) g.text(sp, CX, CY - 10, F_SEG, col::TEXT, middle_center, 1.3f);
         else    g.text(sp, CX, CY - 10, F_BIG, col::FAINT, middle_center);
-        g.text(unit, CX, CY + 24, F_SMALL, col::DIM, top_center);
+        char un[16];
+        if (HAS_GPS) snprintf(un, sizeof un, "%s %s", unit, uiUsingGpsSpeed() ? "GPS" : "OBD");
+        else strlcpy(un, unit, sizeof un);
+        g.text(un, CX, CY + 24, F_SMALL, col::DIM, top_center);
 
         char rp[12];
         const ChannelValue& r = uiValue(CH_RPM);
@@ -232,6 +283,7 @@ public:
 
 // ── Grid: six configurable tiles ─────────────────────────────────────────
 class GridPage : public Page {
+    TileFocus _focus;
     static void rect(int i, int& x, int& y, int& w, int& h) {
         x = 2 + (i % 3) * 106; y = 20 + (i / 3) * 110; w = 104; h = 108;
     }
@@ -242,10 +294,14 @@ public:
         for (uint8_t c : gSettings.gridSlots) m |= chBit((Channel)c);
         return m;
     }
+    void enter() override { _focus.reset(); }
+    bool modal() override { return _focus.active(); }
+    bool onKey(Key k) override { return _focus.key(k, gSettings.gridSlots, GRID_SLOTS); }
     void draw(Gc& g) override {
         for (int i = 0; i < GRID_SLOTS; ++i) {
             int x, y, w, h; rect(i, x, y, w, h);
             drawTile(g, x, y, w, h, (Channel)gSettings.gridSlots[i], true);
+            _focus.outline(g, i, x, y, w, h);
         }
     }
     bool onTouch(const TouchEvt& e) override {
@@ -270,6 +326,7 @@ class GraphPage : public Page {
     float    _lo = 0, _hi = 1;
     bool     _any = false;
     uint32_t _fetched = 0;
+    bool     _chanMode = false;
     static const int X0 = 42, X1 = 314, Y0 = 72, Y1 = 234;
 
     Channel ch() const { return (Channel)gSettings.graphCh; }
@@ -301,7 +358,21 @@ class GraphPage : public Page {
 public:
     const char* title() override { return "Graph"; }
     ChannelMask wanted() override { return chBit(ch()); }
-    void enter() override { _fetched = 0; }
+    void enter() override { _fetched = 0; _chanMode = false; }
+    bool modal() override { return _chanMode; }
+    // SELECT: turn to change channel; SELECT/BACK: done. ACTION: reset min/max.
+    bool onKey(Key k) override {
+        if (k == KEY_SELECT) { _chanMode = !_chanMode; return true; }
+        if (k == KEY_ACTION) { gLive.resetMinMax(ch()); return true; }
+        if (!_chanMode) return false;
+        if (k == KEY_BACK) { _chanMode = false; return true; }
+        if (k == KEY_CW || k == KEY_CCW) {
+            gSettings.graphCh = nextChannel(ch(), k == KEY_CW ? 1 : -1);
+            settingsSaveLater();
+            _fetched = 0;
+        }
+        return true;
+    }
     void update(uint32_t now) override {
         if (_fetched == 0 || now - _fetched >= HISTORY_PERIOD_MS) { _fetched = now; fetch(); }
     }
@@ -310,7 +381,7 @@ public:
         char txt[16]; const char* unit; float d;
         bool ok = fmtChannel(ch(), txt, sizeof txt, &unit, &d);
         const ChannelValue& v = uiValue(ch());
-        g.text(kChannels[ch()].name, 8, 24, F_MED, col::TEXT);
+        g.text(kChannels[ch()].name, 8, 24, F_MED, _chanMode ? col::AMBER : col::TEXT);
         g.text(unit, 316, 24, F_SMALL, col::DIM, top_right);
         if (ok) g.text(txt, 316 - g.textWidth(unit, F_SMALL) - 6, 22, F_SEG, valueColor(ch(), v.value), top_right, 0.8f);
         else    g.text(txt, 290, 24, F_MED2, col::FAINT, top_right);
@@ -374,24 +445,57 @@ void perfUnitsChanged() {
 
 class PerfPage : public Page {
     uint32_t _lastStamp = 0;
+    bool     _gps = false;          // timing from GPS samples (time of fix) instead of OBD
+    int32_t  _clockOffset = 0;      // millis() - GPS ms, for the running clock
+
+    void restart() {
+        s_perf.reset();
+        _lastStamp = 0;
+        gpsClearSamples();
+    }
+    uint32_t perfNow() const { return _gps ? uiNow() - _clockOffset : uiNow(); }
+
 public:
     const char* title() override { return "Perf"; }
-    ChannelMask wanted() override { return chBit(CH_SPEED) | chBit(CH_RPM); }
-    bool perfMode() override { return true; }
+    ChannelMask wanted() override { return chBit(CH_SPEED) | chBit(CH_RPM) | chBit(uiSpeedChannel()); }
+    // Poll OBD speed flat out only when it is the timing source.
+    bool perfMode() override { return !uiUsingGpsSpeed(); }
+    uint8_t overlay() override { return uiUsingGpsSpeed() ? 0 : 2; }
     bool animating() override { return s_perf.state() == PerfTimer::RUNNING; }
     void enter() override {
         if (!s_perfInit) perfUnitsChanged();
-        s_perf.reset();                 // samples were not fed while away: start clean
-        _lastStamp = 0;
+        _gps = uiUsingGpsSpeed();
+        restart();                      // samples were not fed while away: start clean
+    }
+    // SELECT or ACTION: re-arm. Hold SELECT: clear the best times.
+    bool onKey(Key k) override {
+        if (k == KEY_SELECT) { restart(); return true; }
+        if (k == KEY_SELECT_LONG) {
+            for (int i = 0; i < PerfTimer::N; ++i) s_perf.setBest(i, NAN);
+            bestsClearAll();
+            return true;
+        }
+        return false;
     }
 
     void update(uint32_t now) override {
-        const ChannelValue& v = uiValue(CH_SPEED);
-        if (v.valid() && v.stamp != _lastStamp) {
-            _lastStamp = v.stamp;
-            s_perf.feed(v.value, v.stamp);
+        bool gps = uiUsingGpsSpeed();
+        if (gps != _gps) { _gps = gps; restart(); }        // source changed: don't mix clocks
+        if (_gps) {
+            GpsSample smp;
+            while (gpsPopSample(smp)) {
+                _clockOffset = (int32_t)(smp.m - smp.t);
+                s_perf.feed(smp.kmh, smp.t);
+            }
+            if (!liveFresh(uiValue(CH_GPS_SPEED), now, PerfTimer::MAX_GAP_MS)) s_perf.abort();
+        } else {
+            const ChannelValue& v = uiValue(CH_SPEED);
+            if (v.valid() && v.stamp != _lastStamp) {
+                _lastStamp = v.stamp;
+                s_perf.feed(v.value, v.stamp);
+            }
+            if (!liveFresh(v, now, PerfTimer::MAX_GAP_MS)) s_perf.abort();   // speed stopped arriving
         }
-        if (!liveFresh(v, now, PerfTimer::MAX_GAP_MS)) s_perf.abort();   // speed stopped arriving
         if (s_perf.takeBestsChanged()) {
             float b[PerfTimer::N];
             for (int i = 0; i < PerfTimer::N; ++i) b[i] = s_perf.best(i);
@@ -401,13 +505,14 @@ public:
 
     void draw(Gc& g) override {
         char sp[12]; const char* unit;
-        bool ok = fmtChannel(CH_SPEED, sp, sizeof sp, &unit);
+        bool ok = fmtChannel(_gps ? CH_GPS_SPEED : CH_SPEED, sp, sizeof sp, &unit);
         g.fillRound(4, 22, 156, 214, 8, col::PANEL);
         if (ok) g.text(sp, 82, 70, F_SEG, col::TEXT, middle_center, 1.3f);
         else    g.text(sp, 82, 70, F_BIG, col::FAINT, middle_center);
-        g.text(unit, 82, 104, F_SMALL, col::DIM, top_center);
-
         char buf[32];
+        if (HAS_GPS) snprintf(buf, sizeof buf, "%s  %s", unit, _gps ? "GPS" : "OBD");
+        else strlcpy(buf, unit, sizeof buf);
+        g.text(buf, 82, 104, F_SMALL, col::DIM, top_center);
         switch (s_perf.state()) {
             case PerfTimer::WAIT_STOP:
                 g.text("STOP THE CAR", 82, 150, F_MED, col::AMBER, middle_center);
@@ -418,7 +523,7 @@ public:
                 g.text("launch when you like", 82, 176, F_SMALL, col::DIM, middle_center);
                 break;
             case PerfTimer::RUNNING:
-                snprintf(buf, sizeof buf, "%.2f", s_perf.elapsed(uiNow()));
+                snprintf(buf, sizeof buf, "%.2f", s_perf.elapsed(perfNow()));
                 g.text(buf, 82, 150, F_BIG, col::TEXT, middle_center);
                 snprintf(buf, sizeof buf, "%.0f m", s_perf.distance());
                 g.text(buf, 82, 178, F_SMALL, col::DIM, middle_center);
@@ -431,7 +536,7 @@ public:
                 break;
             }
         }
-        g.text("tap = re-arm", 82, 214, F_SMALL, col::FAINT, middle_center);
+        g.text(HAS_ENCODER ? "SELECT = re-arm" : "tap = re-arm", 82, 214, F_SMALL, col::FAINT, middle_center);
 
         for (int i = 0; i < PerfTimer::N; ++i) {
             int y = 22 + i * 54;
@@ -457,7 +562,7 @@ public:
     }
 
     bool onTouch(const TouchEvt& e) override {
-        if (e.kind == TouchEvt::TAP) { s_perf.reset(); return true; }
+        if (e.kind == TouchEvt::TAP) { restart(); return true; }
         if (e.kind == TouchEvt::LONG && e.x > 160) {         // long-press the table: clear bests
             for (int i = 0; i < PerfTimer::N; ++i) s_perf.setBest(i, NAN);
             bestsClearAll();
@@ -465,7 +570,7 @@ public:
         }
         return false;
     }
-    void onButtonLong() override { s_perf.reset(); }
+    void onButtonLong() override { restart(); }
 };
 
 // ── Codes: read / clear DTCs ─────────────────────────────────────────────
@@ -481,6 +586,18 @@ class DtcPage : public Page {
 public:
     const char* title() override { return "Codes"; }
     ChannelMask wanted() override { return 0; }
+    uint8_t overlay() override { return 0; }
+    // SELECT: read. ACTION: clear (press twice).
+    bool onKey(Key k) override {
+        if (busy()) return k == KEY_SELECT || k == KEY_ACTION;
+        if (k == KEY_SELECT) { obdReadDtcs(); _clearArmed = 0; return true; }
+        if (k == KEY_ACTION) {
+            if (_clearArmed) { _clearArmed = 0; obdClearDtcs(); }
+            else _clearArmed = uiNow() ? uiNow() : 1;
+            return true;
+        }
+        return false;
+    }
     void enter() override {
         if (!_autoRead && obdStatus().state == OBD_RUNNING) { _autoRead = true; obdReadDtcs(); }
     }
@@ -499,7 +616,7 @@ public:
         g.fillCircle(16, 31, 8, !milKnown ? col::FAINT : milOn ? col::AMBER : col::GREEN_D);
         g.text(!milKnown ? "MIL unknown" : milOn ? "Check engine ON" : "Check engine off", 30, 23, F_MED,
                milOn ? col::AMBER : col::TEXT);
-        const char* msg = busy() ? "Working..." : (_rep.seq ? _rep.message : "Tap READ to read the codes");
+        const char* msg = busy() ? "Working..." : (_rep.seq ? _rep.message : (HAS_ENCODER ? "SELECT reads the codes" : "Tap READ to read the codes"));
         g.text(msg, 8, 44, F_SMALL, col::DIM);
 
         g.fillRound(4, 62, 312, 130, 6, col::PANEL);
@@ -520,10 +637,10 @@ public:
             g.text("No trouble codes", 160, 127, F_MED2, col::GREEN, middle_center);
 
         g.fillRound(4, 196, 152, 40, 8, col::PANEL2);
-        g.text("READ", 80, 216, F_MED2, col::ACCENT, middle_center);
+        g.text(HAS_ENCODER ? "READ (SEL)" : "READ", 80, 216, F_MED2, col::ACCENT, middle_center);
         bool armed = _clearArmed != 0;
         g.fillRound(164, 196, 152, 40, 8, armed ? col::RED : col::PANEL2);
-        g.text(armed ? "TAP TO CONFIRM" : "CLEAR", 240, 216, armed ? F_MED : F_MED2,
+        g.text(armed ? "AGAIN TO CLEAR" : (HAS_ENCODER ? "CLEAR (ACT)" : "CLEAR"), 240, 216, armed ? F_MED : F_MED2,
                armed ? col::TEXT : col::RED, middle_center);
     }
 

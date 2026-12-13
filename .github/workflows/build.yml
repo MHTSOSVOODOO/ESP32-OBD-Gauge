@@ -26,7 +26,8 @@ jobs:
         run: |
           g++ -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined \
             -Ifirmware/OBDGauge -o test_parse tests/test_parse.cpp \
-            firmware/OBDGauge/ElmParse.cpp firmware/OBDGauge/Pids.cpp firmware/OBDGauge/ElmSim.cpp firmware/OBDGauge/Perf.cpp
+            firmware/OBDGauge/ElmParse.cpp firmware/OBDGauge/Pids.cpp firmware/OBDGauge/ElmSim.cpp firmware/OBDGauge/Perf.cpp \
+            firmware/OBDGauge/Nmea.cpp
           ./test_parse
 
   build:
@@ -40,6 +41,8 @@ jobs:
             fqbn: esp32:esp32:esp32:PartitionScheme=huge_app
           - name: esp32s3
             fqbn: esp32:esp32:esp32s3:PartitionScheme=huge_app
+          - name: esp32c5
+            fqbn: esp32:esp32:esp32c5:PartitionScheme=huge_app
     steps:
       - uses: actions/checkout@v4
 
