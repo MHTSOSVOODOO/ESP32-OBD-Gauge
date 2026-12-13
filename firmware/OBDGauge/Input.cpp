@@ -36,8 +36,8 @@ void ARDUINO_ISR_ATTR encoderIsr() {
     portENTER_CRITICAL_ISR(&s_mux);
     s_encState = kTable[s_encState & 0x0F][pins];
     uint8_t dir = s_encState & 0x30;
-    if (dir == DIR_CW) s_delta++;
-    else if (dir == DIR_CCW) s_delta--;
+    if (dir == DIR_CW) s_delta = s_delta + 1;
+    else if (dir == DIR_CCW) s_delta = s_delta - 1;
     portEXIT_CRITICAL_ISR(&s_mux);
 }
 
