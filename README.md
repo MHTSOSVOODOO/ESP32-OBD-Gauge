@@ -34,6 +34,7 @@ Other bits:
 - **Updates keep your settings:** the web flasher writes the bootloader, partition table and app separately,
   so settings, touch calibration and perf bests survive an update (unless you choose to erase).
 - **Serial console** at 115200 baud (`help`, `status`, `live`, `get`, `set`, `raw ATRV`, `dtc`, ...).
+- **Subaru SSM1/SSM2:** reads 1990s Subaru ECUs directly (ESP32 / ESP32-S3 + a K-line or TTL front-end).
 - **Demo mode:** a simulated ELM327 + car runs through the same parser and polling code — good for bench testing.
 - Flicker-free drawing: the screen is rendered in 40-pixel strips into two small DMA buffers (no 150 KB frame
   buffer needed next to Wi-Fi/Bluetooth).
@@ -41,6 +42,7 @@ Other bits:
 ## Hardware
 
 - ESP32 DevKit (WROOM-32) **or** ESP32-S3-DevKitC-1
+- For 1990s Subarus: no ELM327 needed, see [Subaru SSM](#subaru-ssm-1990s-subarus-no-elm327)
 - 2.4" or 2.8" 240×320 SPI TFT module with XPT2046 touch (the red "TJCTM24024-SPI"-style boards).
   ILI9341 and ST7789 versions both work — pick yours in **Settings → Panel driver**.
 - ELM327 adapter: **Wi-Fi** (defaults: network `WiFi_OBDII`, `192.168.0.10:35000`) or **Bluetooth Classic**
@@ -102,6 +104,71 @@ What's different on this build:
 - No Bluetooth Classic on the C5 (use a Wi-Fi ELM327); no touch panel.
 - Flash and use the serial console over the **UART-bridge USB port** (the GPS uses the native-USB pins).
 
+### Subaru SSM (1990s Subarus, no ELM327)
+
+Many European pre-2001 Subarus (GC8/GF Impreza, BG/BD Legacy, early Forester) don't speak OBD-II at all, or
+only partly. Their stock ECUs speak Subaru's own **Select Monitor** protocol instead, so the ESP32 / ESP32-S3
+builds can talk to the ECU directly through a small front-end on UART2. Set **Settings → Adapter link →
+Subaru SSM**. (This needs the factory ECU — an aftermarket ECU such as rusEFI won't answer SSM.)
+
+| Protocol | Cars | Line | Front-end |
+|---|---|---|---|
+| **SSM2** | most 1999+ ECUs (incl. late GC8) | K-line, 16-pin connector pin 7, 4800 baud 8N1 | L9637D (or MC33290 / SN65HVDA195) |
+| **SSM1** | older ECUs | separate 5 V TTL RX/TX lines (Select Monitor connector), 1953 baud 8E1 | 74AHCT1G125 + Schottky diode |
+
+**SSM protocol = Auto** tries SSM2 first, then SSM1. Wire both front-ends if you're not sure which yours is —
+they share one UART and the pins of the one not in use are left as inputs.
+
+| Signal | ESP32-S3 | ESP32 |
+|---|---|---|
+| SSM2 TX → L9637D TX (pin 4) | GPIO 16 | GPIO 22 |
+| SSM2 RX ← L9637D RX (pin 1) | GPIO 21 | GPIO 21 |
+| SSM1 TX → buffer → ECU RX | GPIO 17 | GPIO 17 |
+| SSM1 RX ← ECU TX | GPIO 18 | GPIO 16 |
+
+**SSM2 front-end (L9637D):**
+
+- VS (pin 7) ← car +12 V (pin 16) through a 1N4007; 100 nF to ground. VCC (pin 3) ← 5 V; 100 nF. GND (pin 5) ← car ground (pins 4/5).
+- K (pin 6) → connector pin 7, with a **510 Ω pull-up to VS** (the ISO 9141 tester pull-up). Leave LI (pin 8) unconnected (LO is then unused).
+- TX (pin 4) ← ESP TX directly: it's a TTL input with its own pull-up, so 3.3 V logic drives it fine.
+- RX (pin 1) is pulled up to **5 V** inside the chip, so don't wire it straight to the ESP: use a Schottky diode
+  (BAT54 / 1N5819, cathode towards the L9637D) with a **10 kΩ pull-up to 3.3 V** on the ESP side. The chip pulls
+  low hard through the diode; high is the ESP's 3.3 V pull-up.
+- The L9637D echoes everything sent on the K-line; the firmware expects and skips that echo.
+
+**SSM1 front-end:**
+
+- ESP TX → **74AHCT1G125** (or one gate of a 74HCT125) powered from 5 V, output → ECU RX line. Its TTL input
+  threshold takes 3.3 V logic and its output swings a full 5 V. Pull the buffer input up to 3.3 V with 10 kΩ so it
+  never floats.
+- ECU TX line → the same Schottky + 10 kΩ-to-3.3 V arrangement as the L9637D RX.
+- Check which wire is which in your car's wiring diagram. If the gauge never finds an SSM1 ECU, swapping the two
+  lines is harmless — both are just logic inputs/outputs.
+
+**SSM2** reads the ECU's capability bits at connect, so only the channels your ECU supports appear: rpm, speed,
+coolant, intake air, MAP (and boost), throttle, load, fuel trims (A/F correction/learning #1/#2), ignition timing,
+MAF (and fuel rate/economy), atmospheric pressure and battery voltage. The status bar shows the ROM ID.
+
+**SSM1** has no standard memory map: every ECU keeps its values at different addresses, and the published lists
+for 1990s Imprezas aren't reliable enough to ship as defaults. So SSM1 connects, shows the ECU's **ROM ID**, and
+then reads whatever you put in **ssm1_map** (web page → Subaru SSM, or `set ssm1_map ...` on the console):
+
+```
+label:hexaddress:scale[:offset], ...      value = raw byte × scale + offset
+rpm:1338:25, speed:1336:2, coolant:1337:1:-50, batt:1335:0.08
+```
+
+That line only shows the syntax — the addresses must come from a source for **your** ROM ID (FreeSSM's
+definitions, RomRaider logger definitions, forum dumps). Labels are the tile labels (`RPM`, `SPEED`, `COOLANT`,
+`IAT`, `MAP`, `TPS`, `LOAD`, `TIMING`, `MAF`, `BATT`, `ECU V`, ...). Values are metric (°C, km/h, kPa). To
+explore an ECU, use the raw terminal on the web page or `raw <addr> [addr...]` on the console: it reads those
+addresses and prints the bytes (e.g. `raw 1338 1336`; on SSM2, `raw 0E 0F` reads rpm's two bytes). Rev the engine
+and see what follows it.
+
+Speed: SSM2 at 4800 baud manages roughly 5–8 requests per second (all on-screen channels in each request);
+SSM1 reads one address at a time, a few per second, so keep its map short. Reading trouble codes over SSM isn't
+implemented yet (the Codes page says so).
+
 ## Flashing
 
 ### From the browser (easiest)
@@ -162,6 +229,8 @@ shown in **Settings → Info → Web settings**.
 | Touch is mirrored or off | Hold **BOOT** on the Settings page to recalibrate |
 | "No adapter" | Wi-Fi: SSID / IP / port wrong — most clones are `192.168.0.10:35000`, a few use `192.168.0.10:23` or `192.168.4.1:35000` |
 | "No ECU" | Ignition off, or force the protocol in **Settings → OBD protocol** |
+| SSM: "No SSM2 reply" | Ignition on? Check the L9637D's 12 V / 5 V, the 510 Ω pull-up and the RX diode direction; try **SSM protocol → SSM1** |
+| SSM1 connects but tiles stay empty | Set **ssm1_map** for your ROM ID |
 | Slow updates on older cars | Normal on K-line / J1850 (≈ 5–10 PIDs/s); CAN cars reach 30–60 PIDs/s with Fast polling |
 
 ## Project layout
@@ -174,6 +243,8 @@ firmware/OBDGauge/   Arduino sketch
   ElmSim.*           simulated ELM327 + car for Demo mode and tests              [pure C++]
   Perf.*             acceleration timer                                          [pure C++]
   Nmea.*             NMEA RMC/GGA parser + GPS clock                             [pure C++]
+  SsmProto.*         Subaru SSM1/SSM2 packets, capability bits, SSM1 map parser [pure C++]
+  Ssm.*              Subaru SSM link on UART2 (no ELM327)
   Gps.*, Input.*     GPS speed task, rotary encoder + buttons (ESP32-C5 build)
   Transport.*        Wi-Fi TCP / Bluetooth SPP / Demo links
   Ui*, Pages.cpp, PageSettings.cpp   strip renderer, input, pages
@@ -186,7 +257,7 @@ Host tests (any Linux/macOS/WSL box with g++):
 
 ```bash
 g++ -std=c++17 -Ifirmware/OBDGauge -o test_parse tests/test_parse.cpp \
-  firmware/OBDGauge/{ElmParse,Pids,ElmSim,Perf,Nmea}.cpp && ./test_parse
+  firmware/OBDGauge/{ElmParse,Pids,ElmSim,Perf,Nmea,SsmProto}.cpp && ./test_parse
 ```
 
 GitHub Actions runs the host tests, builds both firmware images and publishes the web flasher on every push

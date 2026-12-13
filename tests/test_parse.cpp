@@ -1,6 +1,6 @@
 // Host-side unit tests for the protocol code (no ESP32 needed).
 //   (from the repo root)
-//   g++ -std=c++17 -Ifirmware/OBDGauge -o test_parse tests/test_parse.cpp firmware/OBDGauge/{ElmParse,Pids,ElmSim,Perf,Nmea}.cpp && ./test_parse
+//   g++ -std=c++17 -Ifirmware/OBDGauge -o test_parse tests/test_parse.cpp firmware/OBDGauge/{ElmParse,Pids,ElmSim,Perf,Nmea,SsmProto}.cpp && ./test_parse
 #include <cstdio>
 #include <cstring>
 #include <cmath>
@@ -9,6 +9,8 @@
 #include "ElmSim.h"
 #include "Perf.h"
 #include "Nmea.h"
+#include "SsmProto.h"
+#include <vector>
 #include <string>
 
 static int g_fail = 0, g_pass = 0;
@@ -276,11 +278,96 @@ static void testNmea() {
     CHECK(clk.update(0u) == b);                         // repeated time: no step back
 }
 
+// ── Subaru SSM ────────────────────────────────────────────────────────────
+static std::vector<uint8_t> ssmReply(const std::vector<uint8_t>& payload) {
+    std::vector<uint8_t> p = {0x80, 0xF0, 0x10, (uint8_t)payload.size()};
+    p.insert(p.end(), payload.begin(), payload.end());
+    uint8_t sum = 0; for (uint8_t b : p) sum += b;
+    p.push_back(sum);
+    return p;
+}
+struct SsmVals { float v[CH_COUNT]; bool got[CH_COUNT] = {false}; };
+static void ssmCb(Channel ch, float v, void* ctx) { auto* s = (SsmVals*)ctx; s->v[ch] = v; s->got[ch] = true; }
+
+static void testSsm2() {
+    // request packet + checksum
+    uint8_t req[16]; const uint8_t bf = 0xBF;
+    size_t n = ssm2::buildPacket(ssm2::ECU, &bf, 1, req);
+    CHECK(n == 6 && req[0] == 0x80 && req[1] == 0x10 && req[2] == 0xF0 && req[3] == 1 && req[4] == 0xBF);
+    CHECK(req[5] == (uint8_t)(0x80 + 0x10 + 0xF0 + 1 + 0xBF));
+
+    // init reply: FF + sysid + romid + 32 flag bytes
+    std::vector<uint8_t> init = {0xFF, 0xA2, 0x10, 0x11, 0x1E, 0x10, 0x52, 0x21, 0x06};
+    std::vector<uint8_t> flags(32, 0);
+    flags[0] = 0xFF;           // byte 1: rpm, MAP, trims, coolant, load
+    flags[1] = 0xF8;           // byte 2: TPS, MAF, IAT, timing, speed
+    flags[2] = 0x80;           // byte 3: battery only (no baro)
+    init.insert(init.end(), flags.begin(), flags.end());
+    std::vector<uint8_t> line(req, req + n);           // our echo first
+    auto rep = ssmReply(init);
+    line.insert(line.end(), rep.begin(), rep.end());
+    const uint8_t* data; size_t dlen;
+    int used = ssm2::findResponse(line.data(), line.size(), ssm2::ECU, &data, &dlen);
+    CHECK(used == (int)line.size() && dlen == init.size());
+    ssm2::InitInfo info;
+    CHECK(ssm2::parseInit(data, dlen, info));
+    CHECK(info.romId[0] == 0x1E && info.romId[4] == 0x06);
+    ChannelMask sup = ssm2::supported(info);
+    CHECK((sup & chBit(CH_RPM)) && (sup & chBit(CH_SPEED)) && (sup & chBit(CH_BATTERY)) && (sup & chBit(CH_ECU_VOLT)));
+    CHECK(!(sup & chBit(CH_BARO)));
+
+    // read request for rpm + coolant + speed + battery
+    uint8_t pay[128]; Channel order[24]; int no;
+    ChannelMask want = chBit(CH_RPM) | chBit(CH_COOLANT) | chBit(CH_SPEED) | chBit(CH_ECU_VOLT) | chBit(CH_BARO);
+    size_t pl = ssm2::buildRead(want, sup, pay, sizeof pay, order, &no);
+    CHECK(no == 4);                                   // baro unsupported
+    CHECK(pl == 2 + 3 * 5);                           // rpm is 2 addresses
+    CHECK(pay[0] == 0xA8 && pay[2] == 0 && pay[3] == 0 && pay[4] == 0x0E && pay[7] == 0x0F);
+    // reply: rpm 0x1AF8/4 = 1726, coolant 0x7B-40 = 83, speed 50, battery 0xB0*0.08 = 14.08
+    auto rr = ssmReply({0xE8, 0x1A, 0xF8, 0x7B, 0x32, 0xB0});
+    used = ssm2::findResponse(rr.data(), rr.size(), ssm2::ECU, &data, &dlen);
+    CHECK(used > 0);
+    SsmVals vals;
+    CHECK(ssm2::decodeRead(data, dlen, order, no, ssmCb, &vals) == 4);
+    NEAR(vals.v[CH_RPM], 1726.0f, 0.01f);
+    NEAR(vals.v[CH_COOLANT], 83.0f, 0.01f);
+    NEAR(vals.v[CH_SPEED], 50.0f, 0.01f);
+    NEAR(vals.v[CH_BATTERY], 14.08f, 0.01f);
+    CHECK(vals.got[CH_ECU_VOLT]);
+    // bad checksum / incomplete
+    rr.back() ^= 1;
+    CHECK(ssm2::findResponse(rr.data(), rr.size(), ssm2::ECU, &data, &dlen) == -1);
+    CHECK(ssm2::findResponse(rr.data(), 5, ssm2::ECU, &data, &dlen) == 0);
+}
+
+static void testSsm1() {
+    ssm1::MapEntry m[8];
+    int n = ssm1::parseMap(" rpm:1338:25, speed:1336:2 ,coolant:1337:1:-50; batt:1335:0.08, bogus:1:1, rpm:zz:1", m, 8);
+    CHECK(n == 4);
+    CHECK(m[0].ch == CH_RPM && m[0].addr == 0x1338 && m[0].scale == 25.0f);
+    CHECK(m[2].ch == CH_COOLANT && m[2].offset == -50.0f);
+    CHECK(m[3].ch == CH_BATTERY);
+    ssm1::MapEntry e[2];
+    CHECK(ssm1::parseMap("ecuv:1335:0.08", e, 2) == 1 && e[0].ch == CH_ECU_VOLT);
+
+    // stream starting mid-frame, address 0x1338 repeating with data 0x44
+    const uint8_t s[] = {0x38, 0x41, 0x13, 0x38, 0x42, 0x13, 0x38, 0x44, 0x13};
+    uint8_t d = 0;
+    CHECK(ssm1::findFrame(s, sizeof s, 0x1338, d) && d == 0x44);
+    CHECK(!ssm1::findFrame(s, sizeof s, 0x1336, d));
+
+    const uint8_t id[] = {0x13, 0x38, 0x72, 0x25, 0x10, 0x72, 0x25, 0x10, 0x72};
+    uint8_t rid[3];
+    CHECK(ssm1::findRomId(id, sizeof id, rid) && rid[0] == 0x72 && rid[1] == 0x25 && rid[2] == 0x10);
+    const uint8_t noid[] = {0x13, 0x38, 0x44, 0x13, 0x38, 0x44};
+    CHECK(!ssm1::findRomId(noid, sizeof noid, rid));
+}
+
 int main() {
     testSingle(); testSearchingAndTwoEcus(); testMultiFrameMultiPid(); testStatuses();
     testSupported(); testDtcs(); testMisc(); testPidDecode(); testSimRoundTrip(); testPerf();
     testInterleavedEcus(); testStrayContinuation(); testProtocolWithEcho(); testPerfGaps(); testSimShortCommand();
-    testNmea();
+    testNmea(); testSsm2(); testSsm1();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
