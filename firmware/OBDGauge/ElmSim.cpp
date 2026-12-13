@@ -159,6 +159,7 @@ size_t ElmSim::handle(const char* cmdIn, uint32_t nowMs, char* out, size_t cap) 
         return w;
     }
 
+    if (n < 2) { put("?\r\r>"); return w; }
     for (size_t i = 0; i < n; ++i)
         if (!isxdigit((unsigned char)cmd[i])) { put("?\r\r>"); return w; }
 

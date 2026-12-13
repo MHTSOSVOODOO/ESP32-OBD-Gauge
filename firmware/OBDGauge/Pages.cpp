@@ -12,8 +12,8 @@ bool fmtChannel(Channel ch, char* out, size_t cap, const char** unit, float* dis
     toDisplay(ch, 0, u, &suf, &dec);
     if (unit) *unit = suf;
     if (!obdChannelSupported(ch)) { strlcpy(out, "n/a", cap); return false; }
-    ChannelValue v = gLive.get(ch);
-    if (!v.valid() || uiNow() - v.stamp > 3000) { strlcpy(out, "--", cap); return false; }
+    const ChannelValue& v = uiValue(ch);
+    if (!liveFresh(v, uiNow(), 3000)) { strlcpy(out, "--", cap); return false; }
     float d = toDisplay(ch, v.value, u, &suf, &dec);
     if (isnan(d)) { strlcpy(out, "--", cap); return false; }
     if (dec == 0 && fabsf(d) < 0.5f) d = 0;      // avoid "-0"
@@ -30,8 +30,8 @@ uint16_t valueColor(Channel ch, float v) {
             if (v < 60) return col::ACCENT;               // still cold
             return col::TEXT;
         case CH_OIL_TEMP:
-            if (v >= gSettings.oilWarn) return col::RED;
-            if (v >= gSettings.oilWarn - 10) return col::AMBER;
+            if (gSettings.oilWarn > 0 && v >= gSettings.oilWarn) return col::RED;
+            if (gSettings.oilWarn > 0 && v >= gSettings.oilWarn - 10) return col::AMBER;
             if (v < 60) return col::ACCENT;
             return col::TEXT;
         case CH_BATTERY:
@@ -54,6 +54,20 @@ uint16_t valueColor(Channel ch, float v) {
         default:
             return col::TEXT;
     }
+}
+
+// "min / max" in display units. For inverted units (mpg) the order flips,
+// and values that don't convert (fuel cut -> infinite mpg) show "--".
+static void fmtMinMax(Channel ch, const ChannelValue& v, const char* fmtSep, char* out, size_t cap) {
+    const DisplayUnits u = settingsUnits();
+    uint8_t dec; const char* s;
+    toDisplay(ch, 0, u, &s, &dec);
+    float a = toDisplay(ch, v.min, u, nullptr, nullptr), b = toDisplay(ch, v.max, u, nullptr, nullptr);
+    if (kChannels[ch].unit == U_L100 && u.sys == UNITS_IMPERIAL) { float t = a; a = b; b = t; }
+    char sa[12], sb[12];
+    if (isnan(a)) strlcpy(sa, "--", sizeof sa); else snprintf(sa, sizeof sa, "%.*f", dec, a);
+    if (isnan(b)) strlcpy(sb, "--", sizeof sb); else snprintf(sb, sizeof sb, "%.*f", dec, b);
+    snprintf(out, cap, fmtSep, sa, sb);
 }
 
 static void drawBar(Gc& g, int x, int y, int w, Channel ch, float disp, bool ok, uint16_t c) {
@@ -83,7 +97,7 @@ void drawTile(Gc& g, int x, int y, int w, int h, Channel ch, bool showMinMax) {
     const char* unit = "";
     float disp = 0;
     bool ok = fmtChannel(ch, txt, sizeof txt, &unit, &disp);
-    ChannelValue v = gLive.get(ch);
+    const ChannelValue& v = uiValue(ch);
     uint16_t vc = ok ? valueColor(ch, v.value) : col::FAINT;
 
     g.fillRound(x, y, w, h, 6, col::PANEL);
@@ -107,12 +121,8 @@ void drawTile(Gc& g, int x, int y, int w, int h, Channel ch, bool showMinMax) {
     }
 
     if (showMinMax && v.valid()) {
-        const DisplayUnits u = settingsUnits();
-        uint8_t dec; const char* s;
-        toDisplay(ch, 0, u, &s, &dec);
         char mm[32];
-        snprintf(mm, sizeof mm, "%.*f / %.*f", dec, toDisplay(ch, v.min, u, nullptr, nullptr),
-                 dec, toDisplay(ch, v.max, u, nullptr, nullptr));
+        fmtMinMax(ch, v, "%s / %s", mm, sizeof mm);
         g.text(mm, x + w / 2, y + h - 21, F_SMALL, col::FAINT, top_center);
     }
     drawBar(g, x + 6, y + h - 7, w - 12, ch, disp, ok, vc == col::TEXT ? col::ACCENT : vc);
@@ -148,8 +158,8 @@ public:
     bool animating() override { return _anim; }
 
     void update(uint32_t now) override {
-        ChannelValue r = gLive.get(CH_RPM);
-        float target = (r.valid() && now - r.stamp < 2000) ? r.value : 0;
+        const ChannelValue& r = uiValue(CH_RPM);
+        float target = liveFresh(r, now, 2000) ? r.value : 0;
         float d = target - _rpm;
         _rpm += d * 0.5f;
         _anim = fabsf(d) > 15;
@@ -197,8 +207,8 @@ public:
         g.text(unit, CX, CY + 24, F_SMALL, col::DIM, top_center);
 
         char rp[12];
-        ChannelValue r = gLive.get(CH_RPM);
-        bool rok = r.valid() && uiNow() - r.stamp < 2000;
+        const ChannelValue& r = uiValue(CH_RPM);
+        bool rok = liveFresh(r, uiNow(), 2000);
         if (rok) snprintf(rp, sizeof rp, "%d", ((int)r.value + 5) / 10 * 10); else strlcpy(rp, "--", sizeof rp);
         g.text(rp, CX, CY + 48, F_MED2, rok ? valueColor(CH_RPM, r.value) : col::FAINT, top_center);
         g.text("rpm", CX, CY + 76, F_SMALL, col::FAINT, top_center);
@@ -299,17 +309,14 @@ public:
     void draw(Gc& g) override {
         char txt[16]; const char* unit; float d;
         bool ok = fmtChannel(ch(), txt, sizeof txt, &unit, &d);
-        ChannelValue v = gLive.get(ch());
+        const ChannelValue& v = uiValue(ch());
         g.text(kChannels[ch()].name, 8, 24, F_MED, col::TEXT);
         g.text(unit, 316, 24, F_SMALL, col::DIM, top_right);
         if (ok) g.text(txt, 316 - g.textWidth(unit, F_SMALL) - 6, 22, F_SEG, valueColor(ch(), v.value), top_right, 0.8f);
         else    g.text(txt, 290, 24, F_MED2, col::FAINT, top_right);
         if (v.valid()) {
-            const DisplayUnits u = settingsUnits();
-            uint8_t dec; const char* s; toDisplay(ch(), 0, u, &s, &dec);
             char mm[40];
-            snprintf(mm, sizeof mm, "min %.*f  max %.*f", dec, toDisplay(ch(), v.min, u, nullptr, nullptr),
-                     dec, toDisplay(ch(), v.max, u, nullptr, nullptr));
+            fmtMinMax(ch(), v, "min %s  max %s", mm, sizeof mm);
             g.text(mm, 8, 46, F_SMALL, col::DIM);
         }
 
@@ -372,14 +379,19 @@ public:
     ChannelMask wanted() override { return chBit(CH_SPEED) | chBit(CH_RPM); }
     bool perfMode() override { return true; }
     bool animating() override { return s_perf.state() == PerfTimer::RUNNING; }
-    void enter() override { if (!s_perfInit) perfUnitsChanged(); }
+    void enter() override {
+        if (!s_perfInit) perfUnitsChanged();
+        s_perf.reset();                 // samples were not fed while away: start clean
+        _lastStamp = 0;
+    }
 
     void update(uint32_t now) override {
-        ChannelValue v = gLive.get(CH_SPEED);
+        const ChannelValue& v = uiValue(CH_SPEED);
         if (v.valid() && v.stamp != _lastStamp) {
             _lastStamp = v.stamp;
             s_perf.feed(v.value, v.stamp);
         }
+        if (!liveFresh(v, now, PerfTimer::MAX_GAP_MS)) s_perf.abort();   // speed stopped arriving
         if (s_perf.takeBestsChanged()) {
             float b[PerfTimer::N];
             for (int i = 0; i < PerfTimer::N; ++i) b[i] = s_perf.best(i);
@@ -447,9 +459,8 @@ public:
     bool onTouch(const TouchEvt& e) override {
         if (e.kind == TouchEvt::TAP) { s_perf.reset(); return true; }
         if (e.kind == TouchEvt::LONG && e.x > 160) {         // long-press the table: clear bests
-            float b[PerfTimer::N];
-            for (int i = 0; i < PerfTimer::N; ++i) { b[i] = NAN; s_perf.setBest(i, NAN); }
-            bestsSave(b, PerfTimer::N);
+            for (int i = 0; i < PerfTimer::N; ++i) s_perf.setBest(i, NAN);
+            bestsClearAll();
             return true;
         }
         return false;
@@ -461,45 +472,52 @@ public:
 class DtcPage : public Page {
     DtcReport _rep;
     uint32_t  _clearArmed = 0;
+    uint32_t  _busySince = 0;
     bool      _autoRead = false;
+
+    // A request the OBD side never answers must not lock the page forever.
+    bool busy() const { return _rep.busy && (uiNow() - _busySince) < 30000; }
+
 public:
     const char* title() override { return "Codes"; }
     ChannelMask wanted() override { return 0; }
     void enter() override {
         if (!_autoRead && obdStatus().state == OBD_RUNNING) { _autoRead = true; obdReadDtcs(); }
     }
-    bool animating() override { return _rep.busy || _clearArmed; }
+    bool animating() override { return busy() || _clearArmed; }
     void update(uint32_t now) override {
+        bool was = _rep.busy;
         obdDtcReport(_rep);
+        if (_rep.busy && !was) _busySince = now;
         if (_clearArmed && now - _clearArmed > 4000) _clearArmed = 0;
     }
 
     void draw(Gc& g) override {
-        ObdStatus st = obdStatus();
+        const ObdStatus& st = uiStatus();
         bool milKnown = _rep.milKnown || st.milKnown;
         bool milOn = _rep.milKnown ? _rep.milOn : st.milOn;
-        g.fillCircle(16, 34, 8, !milKnown ? col::FAINT : milOn ? col::AMBER : col::GREEN_D);
-        g.text(!milKnown ? "MIL unknown" : milOn ? "Check engine ON" : "Check engine off", 30, 26, F_MED,
+        g.fillCircle(16, 31, 8, !milKnown ? col::FAINT : milOn ? col::AMBER : col::GREEN_D);
+        g.text(!milKnown ? "MIL unknown" : milOn ? "Check engine ON" : "Check engine off", 30, 23, F_MED,
                milOn ? col::AMBER : col::TEXT);
-        const char* msg = _rep.busy ? "Working..." : (_rep.seq ? _rep.message : "Tap READ");
-        g.text(msg, 314, 28, F_SMALL, col::DIM, top_right);
+        const char* msg = busy() ? "Working..." : (_rep.seq ? _rep.message : "Tap READ to read the codes");
+        g.text(msg, 8, 44, F_SMALL, col::DIM);
 
-        g.fillRound(4, 50, 312, 140, 6, col::PANEL);
-        const int perCol = 5;
+        g.fillRound(4, 62, 312, 130, 6, col::PANEL);
+        const int perCol = 4;
         int shown = 0;
         for (int i = 0; i < _rep.count && shown < 2 * perCol; ++i, ++shown) {
-            int x = 14 + (shown / perCol) * 154, y = 58 + (shown % perCol) * 26;
+            int x = 14 + (shown / perCol) * 154, y = 68 + (shown % perCol) * 26;
             const Dtc& d = _rep.codes[i];
             g.text(d.code, x, y, F_MED2, d.kind == 0x03 ? col::TEXT : col::AMBER);
             const char* tag = d.kind == 0x03 ? "stored" : d.kind == 0x07 ? "pending" : "perm.";
             g.text(tag, x + 82, y + 6, F_SMALL, col::DIM);
         }
         if (_rep.count > shown) {
-            char more[24]; snprintf(more, sizeof more, "+%d more (web page)", _rep.count - shown);
-            g.text(more, 160, 176, F_SMALL, col::DIM, top_center);
+            char more[32]; snprintf(more, sizeof more, "+%d more - see the web page", _rep.count - shown);
+            g.text(more, 160, 172, F_SMALL, col::DIM, top_center);
         }
-        if (_rep.seq && _rep.count == 0 && !_rep.busy && _rep.ok)
-            g.text("No trouble codes", 160, 120, F_MED2, col::GREEN, middle_center);
+        if (_rep.seq && _rep.count == 0 && !busy() && _rep.ok)
+            g.text("No trouble codes", 160, 127, F_MED2, col::GREEN, middle_center);
 
         g.fillRound(4, 196, 152, 40, 8, col::PANEL2);
         g.text("READ", 80, 216, F_MED2, col::ACCENT, middle_center);
@@ -510,7 +528,7 @@ public:
     }
 
     bool onTouch(const TouchEvt& e) override {
-        if (e.kind != TouchEvt::TAP || _rep.busy) return false;
+        if (e.kind != TouchEvt::TAP || busy()) return false;
         if (inRect(e, 4, 192, 152, 48)) { obdReadDtcs(); _clearArmed = 0; return true; }
         if (inRect(e, 164, 192, 152, 48)) {
             if (_clearArmed) { _clearArmed = 0; obdClearDtcs(); }
@@ -519,7 +537,7 @@ public:
         }
         return false;
     }
-    void onButtonLong() override { if (!_rep.busy) obdReadDtcs(); }
+    void onButtonLong() override { if (!busy()) obdReadDtcs(); }
 };
 
 Page* makeDashPage()  { return new DashPage(); }

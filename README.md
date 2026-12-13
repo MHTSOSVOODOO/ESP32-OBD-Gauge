@@ -29,8 +29,10 @@ Other bits:
   fallback for adapters/ECUs that don't cope. Only the channels on screen are polled; rpm/speed/MAP every cycle,
   temperatures once a second.
 - **Alarms:** coolant, oil and battery voltage thresholds flash the status bar and beep.
-- **Web page** on the gauge (`http://192.168.4.1` on its own hotspot): all settings, live data, read/clear codes,
+- **Web page** on the gauge (`http://192.168.71.1` on its own hotspot): all settings, live data, read/clear codes,
   and a raw ELM327 terminal.
+- **Updates keep your settings:** the web flasher writes the bootloader, partition table and app separately,
+  so settings, touch calibration and perf bests survive an update (unless you choose to erase).
 - **Serial console** at 115200 baud (`help`, `status`, `live`, `get`, `set`, `raw ATRV`, `dtc`, ...).
 - **Demo mode:** a simulated ELM327 + car runs through the same parser and polling code — good for bench testing.
 - Flicker-free drawing: the screen is rendered in 40-pixel strips into two small DMA buffers (no 150 KB frame
@@ -97,17 +99,23 @@ Use `esp32:esp32:esp32s3:PartitionScheme=huge_app` for the S3.
 
 ## First run
 
-1. On first boot, tap the four red corners to calibrate the touch panel (press **BOOT** to skip if you
-   have no touch panel — touch is then switched off).
+1. On first boot, tap the four red corners to calibrate the touch panel (press **BOOT** to skip).
+   You can redo it any time from **Settings → Calibrate touch**, or by **holding BOOT on the Settings page**
+   (works even when touch is badly off).
 2. Plug the adapter in, ignition on. The status dot (top right) goes amber while connecting and green when
    live data is flowing. The text next to it shows the link and the PID rate.
 3. If your adapter uses a different network name, choose it in **Settings → Wi-Fi network** (on-screen scan).
    For an IP/port/password, use the web page.
 
+Switching the adapter link **to or from Bluetooth** takes effect after a reboot (Bluetooth memory is only
+reserved when it's used). Wi-Fi ↔ Demo switches immediately.
+
+On the ESP32-S3 the serial console is on the **UART** USB port (the one marked COM/UART), not the native USB port.
+
 ### The web page
 
 The gauge runs its own hotspot **`OBD-Gauge-xxxx`** (password `obdgauge`, changeable). Join it from a phone and
-open **http://192.168.4.1** for every setting, live values, trouble codes and a raw ELM327 terminal.
+open **http://192.168.71.1** for every setting, live values, trouble codes and a raw ELM327 terminal.
 When it's connected to a Wi-Fi adapter, the page is also reachable on the adapter's network — the address is
 shown in **Settings → Info → Web settings**.
 
@@ -118,7 +126,7 @@ shown in **Settings → Info → Web settings**.
 | White screen | Check CS/DC/RESET wiring, and that LED is on GPIO 32 (ESP32) / 7 (S3) |
 | Colours inverted / wrong | **Settings → Invert colours**; ST7789 panels usually need it on |
 | Garbled picture | Wrong driver: set **Panel driver** (web page or `set panel ST7789` on the console), reboot |
-| Touch is mirrored or off | **Settings → Calibrate touch** |
+| Touch is mirrored or off | Hold **BOOT** on the Settings page to recalibrate |
 | "No adapter" | Wi-Fi: SSID / IP / port wrong — most clones are `192.168.0.10:35000`, a few use `192.168.0.10:23` or `192.168.4.1:35000` |
 | "No ECU" | Ignition off, or force the protocol in **Settings → OBD protocol** |
 | Slow updates on older cars | Normal on K-line / J1850 (≈ 5–10 PIDs/s); CAN cars reach 30–60 PIDs/s with Fast polling |

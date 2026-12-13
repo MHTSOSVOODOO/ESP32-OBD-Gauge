@@ -68,6 +68,9 @@ void dtcFormat(uint8_t a, uint8_t b, char out[6]);
 // where a count byte follows the service id. Returns number of codes written.
 int elmParseDtcs(const ElmReply& r, uint8_t mode, bool isCan, Dtc* out, int cap);
 
+// True if any message in the reply is for service id sid (e.g. 0x43, 0x44).
+bool elmHasService(const ElmReply& r, uint8_t sid);
+
 // Mode 01 PID 01: MIL lamp + stored DTC count.
 bool elmParseMonitorStatus(const ElmReply& r, bool& milOn, uint8_t& dtcCount);
 

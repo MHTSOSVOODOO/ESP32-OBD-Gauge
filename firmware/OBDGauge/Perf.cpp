@@ -29,6 +29,11 @@ void PerfTimer::reset() {
     for (int i = 0; i < N; ++i) { _res[i] = NAN; _cross[i][0] = _cross[i][1] = NAN; }
 }
 
+void PerfTimer::abort() {
+    if (_state == RUNNING) _state = DONE;
+    else if (_state == READY) _state = WAIT_STOP;
+}
+
 float PerfTimer::elapsed(uint32_t now) const {
     if (_state == RUNNING) return (now - _launchMs) / 1000.0f;
     if (_state == DONE)    return (_prevMs - _launchMs) / 1000.0f;
@@ -101,9 +106,15 @@ void PerfTimer::feed(float v, uint32_t ms) {
             if (_still && ms - _stillSince >= 1000) _state = READY;
             break;
         case READY:
-            if (!stopped) startRun(v, ms);
+            if (!stopped) {
+                // Only a launch seen with fresh samples counts; after a gap we
+                // don't know when the car started moving.
+                if (ms - _lastZeroMs <= MAX_GAP_MS) startRun(v, ms);
+                else _state = WAIT_STOP;
+            }
             break;
         case RUNNING:
+            if (ms - _prevMs > MAX_GAP_MS) { _state = DONE; break; }   // data gap: stop, keep earlier results
             step(v, ms);
             if (stopped || v < _peak - 5.0f || (ms - _launchMs) > 60000) _state = DONE;
             break;
