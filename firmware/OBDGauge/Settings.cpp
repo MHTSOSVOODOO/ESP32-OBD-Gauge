@@ -11,9 +11,9 @@ static const uint16_t SETTINGS_VERSION = 5;
 static const size_t V4_SIZE = (offsetof(Settings, ssmProto) + alignof(Settings) - 1) & ~(alignof(Settings) - 1);
 
 #if HAS_SSM
-static const uint8_t LINK_MAX = LINK_SSM;
+static const uint8_t LINK_LAST = LINK_SSM;
 #else
-static const uint8_t LINK_MAX = LINK_DEMO;
+static const uint8_t LINK_LAST = LINK_DEMO;
 #endif
 static const char* NVS_NS = "obdgauge";
 
@@ -62,7 +62,7 @@ void settingsDefaults(Settings& s) {
 
 static void sanitize(Settings& s) {
     auto clampU8 = [](uint8_t& v, uint8_t lo, uint8_t hi) { if (v < lo) v = lo; if (v > hi) v = hi; };
-    if (s.link > LINK_MAX) s.link = LINK_WIFI;
+    if (s.link > LINK_LAST) s.link = LINK_WIFI;
 #if !HAS_BT_CLASSIC
     if (s.link == LINK_BT) s.link = LINK_WIFI;
 #endif
@@ -178,7 +178,7 @@ uint8_t settingsPeekLink() {
     Preferences p;
     if (!p.begin(NVS_NS, true)) return link;
     settingsDefaults(tmp);
-    if (readStored(p, tmp) && tmp.link <= LINK_MAX) link = tmp.link;
+    if (readStored(p, tmp) && tmp.link <= LINK_LAST) link = tmp.link;
     p.end();
     return link;
 }
@@ -231,7 +231,7 @@ void bestsSave(const float* bests, int n) {
 
 static const Field kFields[] = {
   // key          label                  group      type       offset            size        min   max    step options                       effect      secret
-  {"link",       "Adapter link",        "Adapter", F_ENUM,  OFF(link),        1,          0,    LINK_MAX, 1, LINK_OPTIONS,                  FX_LINK,    false},
+  {"link",       "Adapter link",        "Adapter", F_ENUM,  OFF(link),        1,          0,    LINK_LAST, 1, LINK_OPTIONS,                  FX_LINK,    false},
   {"wifi_ssid",  "Wi-Fi SSID",          "Adapter", F_STR,   OFF(wifiSsid),    SZ(wifiSsid),0,   0,     0, nullptr,                       FX_LINK,    false},
   {"wifi_pass",  "Wi-Fi password",      "Adapter", F_STR,   OFF(wifiPass),    SZ(wifiPass),0,   0,     0, nullptr,                       FX_LINK,    true },
   {"host",       "Adapter IP",          "Adapter", F_STR,   OFF(host),        SZ(host),   0,    0,     0, nullptr,                       FX_LINK,    false},
