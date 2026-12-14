@@ -258,6 +258,7 @@ Host tests (any Linux/macOS/WSL box with g++):
 ```bash
 g++ -std=c++17 -Ifirmware/OBDGauge -o test_parse tests/test_parse.cpp \
   firmware/OBDGauge/{ElmParse,Pids,ElmSim,Perf,Nmea,SsmProto}.cpp && ./test_parse
+sh tests/run_ssm_sim.sh     # SSM1/SSM2 link code against simulated Subaru ECUs
 ```
 
 GitHub Actions runs the host tests, builds both firmware images and publishes the web flasher on every push
