@@ -53,8 +53,17 @@ int ssm2Request(const uint8_t* payload, size_t n, const uint8_t** reply, uint32_
         bool fresh = false;
         while (U.available() > 0 && s_rxLen < sizeof s_rx) { s_rx[s_rxLen++] = (uint8_t)U.read(); fresh = true; }
         if (fresh) {
+            // The K-line transceiver echoes our request first. Skip it, so
+            // request bytes that happen to look like a reply header (raw reads
+            // of odd addresses) can't be mistaken for one.
+            size_t skip = 0;
+            size_t cmp = s_rxLen < len ? s_rxLen : len;
+            if (memcmp(s_rx, pkt, cmp) == 0) {
+                if (s_rxLen < len) { vTaskDelay(1); continue; }   // echo still arriving
+                skip = len;
+            }
             size_t dl = 0;
-            int r = ssm2::findResponse(s_rx, s_rxLen, ssm2::ECU, reply, &dl);
+            int r = ssm2::findResponse(s_rx + skip, s_rxLen - skip, ssm2::ECU, reply, &dl);
             if (r > 0) return (int)dl;
             if (r < 0) return -1;                          // checksum error
         }
@@ -166,11 +175,25 @@ bool ssm1Connect(const char* map, SsmInfo& info, char* err, size_t errLen) {
 
 ChannelMask ssm1Poll(ChannelMask due, ChannelMask* asked) {
     *asked = 0;
-    for (int k = 0; k < s_mapN; ++k) {
+    // SSM1 reads one address at a time, so a long map would leave rpm and
+    // speed (tacho, shift light) seconds old. Every other read goes to them.
+    static bool priTurn = false;
+    static int  priNext = 0;
+    const ChannelMask pri = chBit(CH_RPM) | chBit(CH_SPEED);
+    priTurn = !priTurn;
+    int pick = -1;
+    if (priTurn && (due & pri)) {
+        for (int k = 0; k < s_mapN && pick < 0; ++k) {
+            int i = (priNext + k) % s_mapN;
+            if (due & pri & chBit(s_map[i].ch)) { pick = i; priNext = (i + 1) % s_mapN; }
+        }
+    }
+    for (int k = 0; k < s_mapN && pick < 0; ++k) {
         int i = (s_next + k) % s_mapN;
-        const ssm1::MapEntry& e = s_map[i];
-        if (!(due & chBit(e.ch))) continue;
-        s_next = (i + 1) % s_mapN;
+        if (due & chBit(s_map[i].ch)) { pick = i; s_next = (i + 1) % s_mapN; }
+    }
+    if (pick >= 0) {
+        const ssm1::MapEntry& e = s_map[pick];
         *asked = chBit(e.ch);
         uint8_t raw;
         if (!ssm1Read(e.addr, raw, SSM1_FRAME_TIMEOUT_MS)) return 0;

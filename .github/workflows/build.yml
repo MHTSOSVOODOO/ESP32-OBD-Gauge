@@ -29,6 +29,8 @@ jobs:
             firmware/OBDGauge/ElmParse.cpp firmware/OBDGauge/Pids.cpp firmware/OBDGauge/ElmSim.cpp firmware/OBDGauge/Perf.cpp \
             firmware/OBDGauge/Nmea.cpp firmware/OBDGauge/SsmProto.cpp
           ./test_parse
+      - name: Subaru SSM link simulation
+        run: sh tests/run_ssm_sim.sh
 
   build:
     name: Firmware (${{ matrix.name }})

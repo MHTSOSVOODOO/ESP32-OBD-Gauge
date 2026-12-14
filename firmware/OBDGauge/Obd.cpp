@@ -576,11 +576,13 @@ void ssmPollOnce() {
     const uint32_t now = millis();
     ChannelMask want = s_perf ? (chBit(CH_SPEED) | chBit(CH_RPM) | chBit(CH_COOLANT) | chBit(CH_BATTERY))
                               : expandDependencies(s_wanted);
-    want &= s_ssmSup;
+    // Boost, fuel rate and economy aren't read from the ECU: they're worked
+    // out from MAP/MAF/speed by derive(), which needs them left in `want`.
+    const ChannelMask readable = want & s_ssmSup;
     ChannelMask due = 0;
     for (int i = 0; i < CH_COUNT; ++i) {
         Channel ch = (Channel)i;
-        if ((want & chBit(ch)) && (int32_t)(now - s_lastPoll[ch]) >= (int32_t)intervalFor(ch)) due |= chBit(ch);
+        if ((readable & chBit(ch)) && (int32_t)(now - s_lastPoll[ch]) >= (int32_t)intervalFor(ch)) due |= chBit(ch);
     }
     if (!due) { vTaskDelay(pdMS_TO_TICKS(5)); return; }
     ChannelMask asked = 0;
