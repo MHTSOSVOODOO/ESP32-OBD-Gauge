@@ -111,9 +111,14 @@ void consoleLoop() {
     while (Serial.available()) {
         char c = (char)Serial.read();
         if (c == '\r' || c == '\n') {
-            if (s_line.length()) { exec(s_line); s_line = ""; }
+            if (s_line.length()) { Serial.println(); exec(s_line); s_line = ""; }
+        } else if (c == 0x08 || c == 0x7F) {      // Backspace / DEL from char-at-a-time terminals
+            if (s_line.length()) { s_line.remove(s_line.length() - 1); Serial.print("\b \b"); }
+        } else if ((uint8_t)c < 0x20) {
+            // other control bytes: never let them into a setting
         } else if (s_line.length() < 220) {      // room for set ssm1_map ...
             s_line += c;
+            Serial.print(c);                       // echo, so terminals without local echo aren't blind
         }
     }
 }

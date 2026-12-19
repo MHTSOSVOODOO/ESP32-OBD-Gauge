@@ -31,6 +31,7 @@ volatile bool s_supportedKnown = false;
 uint8_t  s_miss[CH_COUNT];
 uint32_t s_lastPoll[CH_COUNT];
 bool     s_isCan = false, s_multiOk = false, s_countOk = false;
+bool     s_multiBanned = false;          // multi-PID failed on this link: stays off across reconnects
 uint8_t  s_ecuCount = 1;           // ECUs that answered 0100 -> "expected responses" digit
 uint8_t  s_multiFail = 0, s_countStrikes = 0, s_silent = 0;
 int      s_timeouts = 0;
@@ -47,6 +48,20 @@ struct Lock {
     Lock()  { xSemaphoreTake(s_lock, portMAX_DELAY); }
     ~Lock() { xSemaphoreGive(s_lock); }
 };
+
+void disableMulti() {
+    s_multiOk = false;
+    s_multiBanned = true;
+    Lock l;
+    s_status.multiPid = false;
+}
+
+// "Never polled": far enough back that every channel is due, without the
+// signed age going negative once millis() passes 2^31 (~24.8 days).
+void resetPollTimes() {
+    const uint32_t past = millis() - 0x10000000u;
+    for (auto& t : s_lastPoll) t = past;
+}
 
 void setState(ObdState st, const char* err = nullptr) {
     Lock l;
@@ -204,14 +219,14 @@ bool ecuConnect() {
     if (proto == 0 && elmCmd("ATDP", ELM_CMD_TIMEOUT_MS) &&
         (strstr(s_buf, "15765") || strstr(s_buf, "CAN"))) proto = 6;   // CAN, exact variant unknown
     s_isCan = elmProtocolIsCan(proto);
-    s_multiOk = s_isCan && gSettings.fastPoll;
+    s_multiOk = s_isCan && gSettings.fastPoll && !s_multiBanned;
     s_countOk = gSettings.fastPoll;
     s_multiFail = s_countStrikes = s_silent = 0;
     s_timeouts = 0;
     s_lastGood = millis();
     s_missClearAt = millis() + 60000;
     memset(s_miss, 0, sizeof s_miss);
-    memset(s_lastPoll, 0, sizeof s_lastPoll);
+    resetPollTimes();
     s_supportedKnown = true;
     {
         Lock l;
@@ -397,13 +412,29 @@ void pollOnce() {
     elmForEachPid(s_reply, onPid, &ctx);
 
     if (ctx.n == 0) {
+        const bool replied = s_reply.status == ElmStatus::NoData || s_reply.status == ElmStatus::Unknown ||
+                             s_reply.status == ElmStatus::Error;
         // Nothing usable. Unless the car answered other requests just now,
         // assume it went quiet (key off, cranking) rather than blaming PIDs.
         if ((int32_t)(ctx.now - s_lastGood) > 2000) {
             if (++s_silent >= 8 && (int32_t)(ctx.now - s_lastGood) > 5000) {
+                // Before giving up on the car, check it still answers 0100:
+                // if it does, it's these PIDs that are dead, not the car.
+                ElmReply& r = s_reply;
+                if (elmTx("0100", ELM_CMD_TIMEOUT_MS) == CR_OK && (elmParse(s_buf, r), elmHasService(r, 0x41))) {
+                    for (int k = 0; k < n; ++k) s_miss[pick[k]] = 5;
+                    if (n > 1) disableMulti();
+                    s_silent = 0;
+                    s_lastGood = millis();
+                    return;
+                }
                 setState(OBD_SEARCHING, "Car stopped answering");
                 return;
             }
+            return;
+        }
+        if (n > 1 && replied) {                                 // ECU rejects multi-PID requests
+            if (++s_multiFail >= 3) disableMulti();
             return;
         }
         if (s_reply.status == ElmStatus::NoData && n == 1 && s_miss[pick[0]] < 255) s_miss[pick[0]]++;
@@ -413,12 +444,16 @@ void pollOnce() {
     s_lastGood = ctx.now;
     if (s_countOk) s_countStrikes = 0;
 
+    // Only the first PID answered: either the ECU ignores the rest of a
+    // multi-PID request, or the others are dead PIDs. Blame multi-PID only
+    // when it was the first one that came back.
+    const bool onlyFirst = n > 1 && ctx.n == 1 && (ctx.got & chBit(pick[0]));
     if (n > 1) {
-        if (ctx.n == 1) {                                       // ECU only answered the first PID
-            if (++s_multiFail >= 3) { s_multiOk = false; Lock l; s_status.multiPid = false; }
+        if (onlyFirst) {
+            if (++s_multiFail >= 3) disableMulti();
         } else s_multiFail = 0;
     }
-    if (!(n > 1 && ctx.n == 1)) {
+    if (!onlyFirst) {
         for (int k = 0; k < n; ++k) {
             if (ctx.got & chBit(pick[k])) s_miss[pick[k]] = 0;
             else if (s_miss[pick[k]] < 255) s_miss[pick[k]]++;
@@ -624,7 +659,7 @@ void runSsm() {
             if (ssmConnect(gSettings.ssmProto, map, info, err, sizeof err)) {
                 s_ssmSup = info.supported;
                 s_ssmFails = 0;
-                memset(s_lastPoll, 0, sizeof s_lastPoll);
+                resetPollTimes();
                 s_supportedKnown = true;
                 setState(OBD_RUNNING);
                 Lock l;
@@ -671,6 +706,7 @@ void obdTask(void*) {
 #if HAS_SSM
             if (curLink == LINK_SSM) { runSsm(); continue; }   // returns on relink
 #endif
+            s_multiBanned = false;
             s_link = transportCreate(curLink);
             Lock l;
             char lastErr[sizeof s_status.error];

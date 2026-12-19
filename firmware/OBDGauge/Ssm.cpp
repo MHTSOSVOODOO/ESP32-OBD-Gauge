@@ -156,7 +156,7 @@ bool ssm1Connect(const char* map, SsmInfo& info, char* err, size_t errLen) {
     uint32_t t0 = millis();
     while (millis() - t0 < 700 && !haveId) {
         s1Collect();
-        haveId = ssm1::findRomId(s_rx, s_rxLen, id);
+        haveId = ssm1::findRomId(s_rx, s_rxLen, id, 0x8000);
         vTaskDelay(5);
     }
     U.write(ssm1::STOP, 4);

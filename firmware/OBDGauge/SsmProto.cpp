@@ -224,15 +224,19 @@ bool findFrame(const uint8_t* buf, size_t n, uint16_t addr, uint8_t& data) {
     return false;
 }
 
-bool findRomId(const uint8_t* buf, size_t n, uint8_t id[3]) {
-    for (size_t i = 0; i + 6 <= n; ++i) {
+bool findRomId(const uint8_t* buf, size_t n, uint8_t id[3], uint16_t probeAddr) {
+    if (n < 6) return false;
+    const uint8_t phi = probeAddr >> 8, plo = probeAddr & 0xFF;
+    for (size_t i = n - 6; ; --i) {
         uint8_t b0 = buf[i];
         bool plausible = (b0 & 0xF0) == 0x70 || ((b0 & 0xF0) == 0xA0 && (buf[i + 1] == 0x01 || buf[i + 1] == 0x10));
-        if (!plausible) continue;
-        if (buf[i + 3] == b0 && buf[i + 4] == buf[i + 1] && buf[i + 5] == buf[i + 2]) {
+        bool streamFrame = buf[i + 1] == phi && buf[i + 2] == plo;     // <data hi lo> of the probe
+        if (plausible && !streamFrame &&
+            buf[i + 3] == b0 && buf[i + 4] == buf[i + 1] && buf[i + 5] == buf[i + 2]) {
             id[0] = b0; id[1] = buf[i + 1]; id[2] = buf[i + 2];
             return true;
         }
+        if (i == 0) break;
     }
     return false;
 }

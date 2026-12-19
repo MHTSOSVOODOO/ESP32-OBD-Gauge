@@ -193,6 +193,9 @@ class SettingsPage : public Page {
     void choosePick(int i) {
         if (i < 0 || i >= _pickN) return;
         strlcpy(gSettings.wifiSsid, _ssid[i].c_str(), sizeof gSettings.wifiSsid);
+        // A password left over from another network makes the Wi-Fi stack
+        // insist on WPA2 and skip an open adapter AP.
+        if (_open[i]) gSettings.wifiPass[0] = 0;
         if (!_open[i] && !gSettings.wifiPass[0]) hint("Secured: set the password on the web page");
         else hint("Saved - connecting");
         settingsSave();

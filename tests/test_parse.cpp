@@ -276,6 +276,10 @@ static void testNmea() {
     uint64_t b = clk.update(0u);                        // 00:00:00.0
     CHECK(b - a == 200);
     CHECK(clk.update(0u) == b);                         // repeated time: no step back
+    GpsClock c2;                                         // out-of-order sentence must not add time later
+    c2.update(1000); c2.update(1200);
+    CHECK(c2.update(1000) == 1200);
+    CHECK(c2.update(1400) == 1400);
 }
 
 // ── Subaru SSM ────────────────────────────────────────────────────────────
@@ -358,9 +362,14 @@ static void testSsm1() {
 
     const uint8_t id[] = {0x13, 0x38, 0x72, 0x25, 0x10, 0x72, 0x25, 0x10, 0x72};
     uint8_t rid[3];
-    CHECK(ssm1::findRomId(id, sizeof id, rid) && rid[0] == 0x72 && rid[1] == 0x25 && rid[2] == 0x10);
+    CHECK(ssm1::findRomId(id, sizeof id, rid, 0x8000) && rid[0] == 0x72 && rid[1] == 0x25 && rid[2] == 0x10);
     const uint8_t noid[] = {0x13, 0x38, 0x44, 0x13, 0x38, 0x44};
-    CHECK(!ssm1::findRomId(noid, sizeof noid, rid));
+    CHECK(!ssm1::findRomId(noid, sizeof noid, rid, 0x8000));
+    // probe stream whose data byte looks like an ID (0x75), then the real ID
+    const uint8_t mixed[] = {0x00, 0x75, 0x80, 0x00, 0x75, 0x80, 0x00, 0x75, 0x72, 0x25, 0x10, 0x72, 0x25, 0x10};
+    CHECK(ssm1::findRomId(mixed, sizeof mixed, rid, 0x8000) && rid[0] == 0x72 && rid[1] == 0x25 && rid[2] == 0x10);
+    const uint8_t only[] = {0x75, 0x80, 0x00, 0x75, 0x80, 0x00, 0x75, 0x80, 0x00};
+    CHECK(!ssm1::findRomId(only, sizeof only, rid, 0x8000));
 }
 
 int main() {
