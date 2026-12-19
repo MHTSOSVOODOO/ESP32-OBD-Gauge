@@ -640,8 +640,13 @@ int s_ssmFails = 0;
 
 void ssmPollOnce() {
     const uint32_t now = millis();
+    const ChannelMask shown = wantedNow();
     ChannelMask want = s_perf ? (chBit(CH_SPEED) | chBit(CH_RPM) | chBit(CH_COOLANT) | chBit(CH_BATTERY))
-                              : expandDependencies(wantedNow());
+                              : expandDependencies(shown);
+    // The ECU reports boost itself: don't spend K-line time on MAP and baro
+    // just to work it out, unless they're on screen in their own right.
+    if (!s_perf && (s_ssmSup & chBit(CH_BOOST)))
+        want &= ~((chBit(CH_MAP) | chBit(CH_BARO)) & ~shown);
     // Boost, fuel rate and economy aren't read from the ECU: they're worked
     // out from MAP/MAF/speed by derive(), which needs them left in `want`.
     const ChannelMask readable = want & s_ssmSup;
