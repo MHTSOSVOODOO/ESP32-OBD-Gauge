@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "Pids.h"
+#include "ElmParse.h"   // Dtc
 
 namespace ssm2 {
 
@@ -54,7 +55,26 @@ ChannelMask supported(const InitInfo& info);
 // Fills order[] with the channels in request order; returns payload length
 // (0 if nothing to read). maxChannels caps the request size.
 size_t buildRead(ChannelMask want, ChannelMask supported, uint8_t* payload, size_t cap,
-                 Channel* order, int* nOrder, int maxChannels = 24);
+                 Channel* order, int* nOrder, int maxChannels = 32);
+
+// ── Trouble codes ──
+// Addresses to read for the ECU's trouble codes, as (current, memorized)
+// pairs: out[2k] = current byte, out[2k+1] = memorized byte. Which ranges
+// exist and whether the ECU uses old Subaru 2-digit codes or P-codes both
+// come from its capability bytes. Returns the number of addresses.
+int dtcAddresses(const InitInfo& info, uint32_t* out, int cap);
+// Turn the bytes read from those addresses into codes. Returns count.
+int decodeDtcs(const InitInfo& info, const uint32_t* addrs, const uint8_t* vals, int n, Dtc* out, int cap);
+// Clear memory: write 0x40 to 0x000060 (B8 single-byte write). Also resets
+// the ECU's learned values (fuel trims, idle), like a battery disconnect.
+size_t buildClearMemory(uint8_t* payload);
+
+// ── Switches (on/off states) ──
+struct SwitchDef { uint8_t flagByte, flagBit; uint16_t addr; const char* name; };
+extern const SwitchDef kSwitches[];
+extern const int kNSwitches;
+bool switchSupported(const InitInfo& info, const SwitchDef& s);
+inline bool switchOn(const SwitchDef& s, uint8_t v) { return v & (1u << (s.flagBit - 1)); }
 
 // Decode an E8 reply for the request built above.
 typedef void (*ValueCb)(Channel ch, float v, void* ctx);

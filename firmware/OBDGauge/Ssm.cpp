@@ -10,6 +10,8 @@ enum Mode : uint8_t { M_CLOSED, M_SSM1, M_SSM2 };
 Mode s_mode = M_CLOSED;
 
 ChannelMask    s_sup = 0;
+uint8_t        s_flags[128];             // SSM2 capability bytes from the init reply
+ssm2::InitInfo s_info{};
 ssm1::MapEntry s_map[16];
 int            s_mapN = 0;
 int            s_next = 0;               // SSM1 round-robin position
@@ -84,6 +86,11 @@ bool ssm2Connect(SsmInfo& info) {
             snprintf(info.romId, sizeof info.romId, "ROM %02X%02X%02X%02X%02X",
                      ii.romId[0], ii.romId[1], ii.romId[2], ii.romId[3], ii.romId[4]);
             info.supported = ssm2::supported(ii);
+            size_t nf = ii.nflags < sizeof s_flags ? ii.nflags : sizeof s_flags;
+            memcpy(s_flags, ii.flags, nf);
+            s_info = ii;
+            s_info.flags = s_flags;
+            s_info.nflags = nf;
             return true;
         }
         delay(200);
@@ -100,7 +107,7 @@ void onValue(Channel ch, float v, void* p) {
 
 ChannelMask ssm2Poll(ChannelMask due, ChannelMask* asked) {
     uint8_t payload[2 + 3 * 40];
-    Channel order[24];
+    Channel order[32];
     int n = 0;
     size_t len = ssm2::buildRead(due, s_sup, payload, sizeof payload, order, &n);
     *asked = 0;
@@ -274,6 +281,77 @@ String ssmRawRead(const char* args) {
         else if (ssm1Read((uint16_t)addr[i], v, 800)) snprintf(b, sizeof b, "%s%04lX=%02X", i ? " " : "", (unsigned long)addr[i], v);
         else snprintf(b, sizeof b, "%s%04lX=--", i ? " " : "", (unsigned long)addr[i]);
         out += b;
+    }
+    return out;
+}
+
+// Read a list of addresses with A8, in chunks small enough for one packet.
+bool ssm2ReadList(const uint32_t* addrs, int n, uint8_t* vals) {
+    const int CHUNK = 40;
+    for (int base = 0; base < n; base += CHUNK) {
+        int m = n - base < CHUNK ? n - base : CHUNK;
+        uint8_t payload[2 + 3 * CHUNK];
+        size_t len = 0;
+        payload[len++] = 0xA8;
+        payload[len++] = 0x00;
+        for (int i = 0; i < m; ++i) {
+            uint32_t a = addrs[base + i];
+            payload[len++] = (uint8_t)(a >> 16);
+            payload[len++] = (uint8_t)(a >> 8);
+            payload[len++] = (uint8_t)a;
+        }
+        const uint8_t* d;
+        int rn = ssm2Request(payload, len, &d, 1500);
+        if (rn < 1 + m || d[0] != 0xE8) return false;
+        memcpy(vals + base, d + 1, m);
+    }
+    return true;
+}
+
+bool ssmIsSsm2() { return s_mode == M_SSM2; }
+
+int ssmReadDtcs(Dtc* out, int cap) {
+    if (s_mode != M_SSM2) return -1;
+    static uint32_t addrs[200];
+    static uint8_t vals[200];
+    int n = ssm2::dtcAddresses(s_info, addrs, 200);
+    if (n == 0) return 0;
+    if (!ssm2ReadList(addrs, n, vals)) return -1;
+    return ssm2::decodeDtcs(s_info, addrs, vals, n, out, cap);
+}
+
+bool ssmClearMemory() {
+    if (s_mode != M_SSM2) return false;
+    uint8_t payload[5];
+    size_t len = ssm2::buildClearMemory(payload);
+    const uint8_t* d;
+    int rn = ssm2Request(payload, len, &d, 1500);
+    return rn >= 1 && d[0] == 0xF8;
+}
+
+String ssmSwitchText() {
+    if (s_mode != M_SSM2) return "(switches: SSM2 only)";
+    uint32_t addrs[16];
+    int na = 0;
+    for (int i = 0; i < ssm2::kNSwitches; ++i) {
+        const auto& s = ssm2::kSwitches[i];
+        if (!ssm2::switchSupported(s_info, s)) continue;
+        bool have = false;
+        for (int k = 0; k < na; ++k) if (addrs[k] == s.addr) have = true;
+        if (!have && na < 16) addrs[na++] = s.addr;
+    }
+    if (!na) return "(the ECU reports no switches)";
+    uint8_t vals[16];
+    if (!ssm2ReadList(addrs, na, vals)) return "(no reply)";
+    String out;
+    for (int i = 0; i < ssm2::kNSwitches; ++i) {
+        const auto& s = ssm2::kSwitches[i];
+        if (!ssm2::switchSupported(s_info, s)) continue;
+        for (int k = 0; k < na; ++k) {
+            if (addrs[k] != s.addr) continue;
+            out += s.name;
+            out += ssm2::switchOn(s, vals[k]) ? ": ON\n" : ": off\n";
+        }
     }
     return out;
 }

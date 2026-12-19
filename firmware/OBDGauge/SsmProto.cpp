@@ -1,5 +1,7 @@
 #include "SsmProto.h"
+#include "SsmDtcTable.h"
 #include <string.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
 
@@ -42,7 +44,8 @@ bool parseInit(const uint8_t* d, size_t n, InitInfo& out) {
 }
 
 namespace {
-enum Conv : uint8_t { C_RPM4, C_RAW, C_PCT255, C_TEMP40, C_TRIM, C_TIMING, C_MAF100, C_VOLT008 };
+enum Conv : uint8_t { C_RPM4, C_RAW, C_PCT255, C_TEMP40, C_TRIM, C_TIMING, C_MAF100, C_VOLT008,
+                     C_O2, C_IPW, C_VOLT50, C_REL128, C_HALF };
 
 struct Param {
     Channel  ch;
@@ -63,13 +66,24 @@ const Param kParams[] = {
     {CH_STFT1,    1, 6, 0x000009, 1, C_TRIM},      // A/F correction #1
     {CH_COOLANT,  1, 7, 0x000008, 1, C_TEMP40},
     {CH_LOAD,     1, 8, 0x000007, 1, C_PCT255},
+    {CH_O2_REAR,  2, 2, 0x000018, 2, C_O2},        // rear O2 sensor voltage
+    {CH_O2_FRONT, 2, 3, 0x000016, 2, C_O2},        // front O2 sensor #1 voltage
     {CH_THROTTLE, 2, 4, 0x000015, 1, C_PCT255},
     {CH_MAF,      2, 5, 0x000013, 2, C_MAF100},
     {CH_IAT,      2, 6, 0x000012, 1, C_TEMP40},
     {CH_TIMING,   2, 7, 0x000011, 1, C_TIMING},
     {CH_SPEED,    2, 8, 0x000010, 1, C_RAW},       // km/h
     {CH_BARO,     3, 1, 0x000023, 1, C_RAW},       // atmospheric pressure, kPa
+    {CH_KNOCK,    3, 2, 0x000022, 1, C_TIMING},    // knock correction, deg
+    {CH_IPW,      3, 4, 0x000020, 1, C_IPW},       // injector #1 pulse, ms
+    {CH_TPS_VOLT, 3, 6, 0x00001E, 1, C_VOLT50},
+    {CH_MAF_VOLT, 3, 7, 0x00001D, 1, C_VOLT50},
     {CH_BATTERY,  3, 8, 0x00001C, 1, C_VOLT008},
+    {CH_FUEL_TEMP,4, 2, 0x00002A, 1, C_TEMP40},
+    {CH_LEARN_TIMING, 4, 4, 0x000028, 1, C_TIMING},
+    {CH_BOOST,    4, 8, 0x000024, 1, C_REL128},    // manifold relative pressure, kPa
+    {CH_WGDC,     5, 4, 0x000030, 1, C_PCT255},    // primary wastegate duty
+    {CH_ISC,      6, 7, 0x000035, 1, C_HALF},      // ISC valve duty, %
 };
 const int kNParams = sizeof(kParams) / sizeof(kParams[0]);
 
@@ -87,6 +101,11 @@ float convert(Conv c, uint32_t raw) {
         case C_TIMING:  return ((float)raw - 128.0f) / 2.0f;
         case C_MAF100:  return raw / 100.0f;
         case C_VOLT008: return raw * 0.08f;
+        case C_O2:      return raw / 200.0f;
+        case C_IPW:     return raw * 0.256f;
+        case C_VOLT50:  return raw / 50.0f;
+        case C_REL128:  return (float)raw - 128.0f;
+        case C_HALF:    return raw / 2.0f;
         default:        return (float)raw;
     }
 }
@@ -145,6 +164,122 @@ int decodeRead(const uint8_t* d, size_t n, const Channel* order, int nOrder, Val
         ++got;
     }
     return got;
+}
+
+
+// ── Trouble codes ─────────────────────────────────────────────────────────
+namespace {
+// FreeSSM-style flag test: 0-based capability byte, 0-based bit.
+bool fb(const InitInfo& info, size_t byte0, unsigned bit0) {
+    return byte0 < info.nflags && (info.flags[byte0] & (1u << bit0));
+}
+struct Range { uint16_t lo, hi; };
+// Which current-code byte ranges this ECU has (FreeSSM's rules).
+int dtcRanges(const InitInfo& info, Range* r, bool& subaru) {
+    int n = 0;
+    subaru = fb(info, 29, 7);
+    if (subaru) { r[n++] = {0x8E, 0x98}; return n; }
+    if (fb(info, 29, 4) || fb(info, 29, 6)) r[n++] = {0x8E, 0xAD};
+    if (fb(info, 28, 0)) r[n++] = {0xF0, 0xF3};
+    if (info.nflags > 32) {
+        if (fb(info, 39, 7)) r[n++] = {0x123, 0x12A};
+        if (fb(info, 39, 6)) r[n++] = {0x150, 0x154};
+        if (fb(info, 39, 5)) r[n++] = {0x160, 0x164};
+        if (fb(info, 39, 4)) r[n++] = {0x174, 0x17A};
+        if (info.nflags > 48) {
+            if (fb(info, 50, 6)) { r[n++] = {0x1C1, 0x1C6}; r[n++] = {0x20A, 0x20D}; }
+            if (fb(info, 50, 5)) r[n++] = {0x263, 0x267};
+        }
+    }
+    return n;
+}
+bool inRanges(uint16_t a, const Range* r, int n) {
+    for (int i = 0; i < n; ++i) if (a >= r[i].lo && a <= r[i].hi) return true;
+    return false;
+}
+} // namespace
+
+int dtcAddresses(const InitInfo& info, uint32_t* out, int cap) {
+    Range r[10];
+    bool subaru;
+    int nr = dtcRanges(info, r, subaru), n = 0;
+    if (subaru) {
+        for (const auto& row : ssm2dtc::kSubaru)
+            if (inRanges(row.cur, r, nr) && n + 2 <= cap) { out[n++] = row.cur; out[n++] = row.mem; }
+    } else {
+        for (const auto& row : ssm2dtc::kObd)
+            if (inRanges(row.cur, r, nr) && n + 2 <= cap) { out[n++] = row.cur; out[n++] = row.mem; }
+    }
+    return n;
+}
+
+int decodeDtcs(const InitInfo& info, const uint32_t* addrs, const uint8_t* vals, int n, Dtc* out, int cap) {
+    bool subaru = fb(info, 29, 7);
+    int count = 0;
+    for (int i = 0; i < n && count < cap; ++i) {
+        const uint8_t v = vals[i];
+        if (!v) continue;
+        for (int bit = 0; bit < 8 && count < cap; ++bit) {
+            if (!(v & (1u << bit))) continue;
+            Dtc d{};
+            bool found = false;
+            if (subaru) {
+                for (const auto& row : ssm2dtc::kSubaru) {
+                    bool cur = row.cur == addrs[i], mem = row.mem == addrs[i];
+                    if ((cur || mem) && row.code[bit][0]) {
+                        snprintf(d.code, sizeof d.code, "SU%s", row.code[bit]);
+                        d.kind = cur ? DTC_SSM_CURRENT : DTC_SSM_MEMORIZED;
+                        found = true;
+                        break;
+                    }
+                }
+            } else {
+                for (const auto& row : ssm2dtc::kObd) {
+                    bool cur = row.cur == addrs[i], mem = row.mem == addrs[i];
+                    if ((cur || mem) && row.code[bit]) {
+                        dtcFormat(row.code[bit] >> 8, row.code[bit] & 0xFF, d.code);
+                        d.kind = cur ? DTC_SSM_CURRENT : DTC_SSM_MEMORIZED;
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (found) out[count++] = d;
+        }
+    }
+    return count;
+}
+
+size_t buildClearMemory(uint8_t* p) {
+    p[0] = 0xB8; p[1] = 0x00; p[2] = 0x00; p[3] = 0x60; p[4] = 0x40;
+    return 5;
+}
+
+// ── Switches ──────────────────────────────────────────────────────────────
+// Engine-ECU on/off states worth showing (capability byte/bit, address).
+const SwitchDef kSwitches[] = {
+    {12, 2, 0x61,  "Test mode connector"},
+    {13, 2, 0x62,  "A/C switch"},
+    {13, 4, 0x62,  "Ignition"},
+    {13, 7, 0x62,  "Idle switch"},
+    {13, 8, 0x62,  "Neutral"},
+    {14, 3, 0x63,  "Knock signal 1"},
+    {14, 2, 0x63,  "Knock signal 2"},
+    {14, 6, 0x63,  "Front O2 rich"},
+    {14, 5, 0x63,  "Rear O2 rich"},
+    {14, 7, 0x63,  "Starter"},
+    {16, 4, 0x65,  "Fuel pump relay"},
+    {16, 6, 0x65,  "Radiator fan 1"},
+    {16, 5, 0x65,  "Radiator fan 2"},
+    {16, 8, 0x65,  "A/C compressor"},
+    {19, 7, 0x68,  "Oil pressure sw"},
+    {38, 4, 0x121, "Brake switch"},
+    {38, 8, 0x121, "Clutch switch"},
+};
+const int kNSwitches = sizeof(kSwitches) / sizeof(kSwitches[0]);
+
+bool switchSupported(const InitInfo& info, const SwitchDef& s) {
+    return fb(info, s.flagByte - 1u, s.flagBit - 1u);
 }
 
 } // namespace ssm2

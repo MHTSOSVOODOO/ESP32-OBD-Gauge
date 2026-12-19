@@ -59,7 +59,9 @@ inline bool pidSupported(const uint8_t supported[32], uint8_t pid) {
 }
 
 // ── Diagnostic trouble codes ─────────────────────────────────────────────
-struct Dtc { char code[6]; uint8_t kind; };   // "P0301"; kind = mode (3, 7, 0x0A)
+// kind: OBD mode 3 / 7 / 0x0A, or Subaru SSM DTC_SSM_CURRENT / DTC_SSM_MEMORIZED.
+struct Dtc { char code[8]; uint8_t kind; };   // "P0301", or "SU24" (old Subaru 2-digit code)
+static const uint8_t DTC_SSM_CURRENT = 0x10, DTC_SSM_MEMORIZED = 0x11;
 
 // Format 2 raw bytes as "P0301".
 void dtcFormat(uint8_t a, uint8_t b, char out[6]);

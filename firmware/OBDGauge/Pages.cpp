@@ -625,8 +625,10 @@ public:
         for (int i = 0; i < _rep.count && shown < 2 * perCol; ++i, ++shown) {
             int x = 14 + (shown / perCol) * 154, y = 68 + (shown % perCol) * 26;
             const Dtc& d = _rep.codes[i];
-            g.text(d.code, x, y, F_MED2, d.kind == 0x03 ? col::TEXT : col::AMBER);
-            const char* tag = d.kind == 0x03 ? "stored" : d.kind == 0x07 ? "pending" : "perm.";
+            const bool main = d.kind == 0x03 || d.kind == DTC_SSM_CURRENT;
+            g.text(d.code, x, y, F_MED2, main ? col::TEXT : col::AMBER);
+            const char* tag = d.kind == 0x03 ? "stored" : d.kind == 0x07 ? "pending" :
+                              d.kind == DTC_SSM_CURRENT ? "current" : d.kind == DTC_SSM_MEMORIZED ? "memory" : "perm.";
             g.text(tag, x + 82, y + 6, F_SMALL, col::DIM);
         }
         if (_rep.count > shown) {

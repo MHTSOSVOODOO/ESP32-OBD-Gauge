@@ -30,6 +30,16 @@ const ChannelDef kChannels[CH_COUNT] = {
     /* CH_RUNTIME    */ {0x1F, "Run time since start",  "RUN",    U_SEC,       0,  3600, 0, POLL_SLOW},
     /* CH_GPS_SPEED  */ {0xFF, "GPS speed",             "GPS SPD",U_SPEED,     0,   240, 0, POLL_FAST},
     /* CH_GPS_SATS   */ {0xFF, "GPS satellites",        "SATS",   U_NONE,      0,    12, 0, POLL_SLOW},
+    /* CH_KNOCK      */ {0xFF, "Knock correction (SSM)","KNOCK",  U_DEG,     -10,     2, 1, POLL_FAST},
+    /* CH_IPW        */ {0xFF, "Injector pulse (SSM)",  "IPW",    U_MS,        0,    20, 2, POLL_FAST},
+    /* CH_LEARN_TIM. */ {0xFF, "Learned timing (SSM)",  "LRN TIM",U_DEG,     -10,    10, 1, POLL_SLOW},
+    /* CH_WGDC       */ {0xFF, "Wastegate duty (SSM)",  "WGDC",   U_PERCENT,   0,   100, 0, POLL_FAST},
+    /* CH_O2_FRONT   */ {0xFF, "Front O2 voltage (SSM)","O2 F",   U_VOLT,      0,   1.2, 2, POLL_MED},
+    /* CH_O2_REAR    */ {0xFF, "Rear O2 voltage (SSM)", "O2 R",   U_VOLT,      0,   1.2, 2, POLL_MED},
+    /* CH_MAF_VOLT   */ {0xFF, "Air flow sensor V (SSM)","MAF V", U_VOLT,      0,     5, 2, POLL_FAST},
+    /* CH_TPS_VOLT   */ {0xFF, "Throttle sensor V (SSM)","TPS V", U_VOLT,      0,     5, 2, POLL_MED},
+    /* CH_FUEL_TEMP  */ {0xFF, "Fuel temperature (SSM)","FUEL T", U_TEMP,     -20,    80, 0, POLL_SLOW},
+    /* CH_ISC        */ {0xFF, "Idle valve duty (SSM)", "ISC",    U_PERCENT,   0,   100, 1, POLL_MED},
 };
 
 int pidDataLen(uint8_t pid) {
@@ -122,6 +132,7 @@ static float convert(Channel ch, float v, const DisplayUnits& u,
         case U_L100:    if (u.sys == UNITS_IMPERIAL) { v = (v > 0.01f) ? 235.215f / v : NAN; s = "mpg"; } else s = "L/100"; break;
         case U_SEC:     s = "s"; break;
         case U_LAMBDA:  s = ""; break;
+        case U_MS:      s = "ms"; break;
         default: break;
     }
     if (suffix) *suffix = s;
