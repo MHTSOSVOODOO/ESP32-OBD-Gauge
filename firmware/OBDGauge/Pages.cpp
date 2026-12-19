@@ -629,7 +629,7 @@ public:
             g.text(d.code, x, y, F_MED2, main ? col::TEXT : col::AMBER);
             const char* tag = d.kind == 0x03 ? "stored" : d.kind == 0x07 ? "pending" :
                               d.kind == DTC_SSM_CURRENT ? "current" : d.kind == DTC_SSM_MEMORIZED ? "memory" : "perm.";
-            g.text(tag, x + 82, y + 6, F_SMALL, col::DIM);
+            g.text(tag, x + (strlen(d.code) > 5 ? 100 : 82), y + 6, F_SMALL, col::DIM);   // "SU5-11" is wider
         }
         if (_rep.count > shown) {
             char more[32]; snprintf(more, sizeof more, "+%d more - see the web page", _rep.count - shown);
