@@ -431,11 +431,48 @@ static void testSsm2Extras() {
     CHECK(nsw == 3);
 }
 
+static void testSsm1Builtin() {
+    ssm1::MapEntry m[16];
+    const char* nm = nullptr;
+    const uint8_t legacy93[3] = {0x73, 0x34, 0x25};
+    int n = ssm1::builtinMap(legacy93, m, 16, &nm);
+    CHECK(n == 12 && !strcmp(nm, "92-93 Legacy turbo"));
+    CHECK(m[0].ch == CH_RPM && m[0].addr == 0x1338);
+    // knock: raw 0x78 -> (120-128)/4 = -2 deg ; alpha raw 0x90 -> +12.5 %
+    for (int i = 0; i < n; ++i) {
+        if (m[i].ch == CH_KNOCK) NEAR(0x78 * m[i].scale + m[i].offset, -2.0f, 0.001f);
+        if (m[i].ch == CH_STFT1) NEAR(0x90 * m[i].scale + m[i].offset, 12.5f, 0.001f);
+        if (m[i].ch == CH_COOLANT) NEAR(0x87 * m[i].scale + m[i].offset, 85.0f, 0.001f);
+    }
+    const uint8_t a301[3] = {0xA3, 0x01, 0x13};
+    n = ssm1::builtinMap(a301, m, 16, &nm);
+    CHECK(n == 6 && !strcmp(nm, "97-99 2.0 turbo") && m[0].addr == 0x0009);
+    const uint8_t sti95[3] = {0x74, 0x40, 0x14};
+    CHECK(ssm1::builtinMap(sti95, m, 16, &nm) == 6);
+    const uint8_t svx[3] = {0x72, 0x25, 0x10};
+    CHECK(ssm1::builtinMap(svx, m, 16, &nm) == 0);
+    // codes
+    uint16_t a[8];
+    CHECK(ssm1::dtcAddresses(svx, a, 8) == 0);
+    n = ssm1::dtcAddresses(legacy93, a, 8);
+    CHECK(n == 6 && a[0] == 0x1346 && a[1] == 0x1349);
+    uint8_t v[6] = {0x01, 0, 0, 0x04, 0x01, 0};          // 57 current, 23 memorized, 11 current
+    Dtc d[8];
+    int nd = ssm1::decodeDtcs(legacy93, a, v, n, d, 8);
+    CHECK(nd == 3);
+    CHECK(!strcmp(d[0].code, "SU57") && d[0].kind == DTC_SSM_CURRENT);
+    CHECK(!strcmp(d[1].code, "SU23") && d[1].kind == DTC_SSM_MEMORIZED);
+    CHECK(!strcmp(d[2].code, "SU11") && d[2].kind == DTC_SSM_CURRENT);
+    const uint8_t legacy93A[3] = {0x73, 0x34, 0xA2};          // A-variant: bit 1 of 0x1346 unused
+    nd = ssm1::decodeDtcs(legacy93A, a, v, n, d, 8);
+    CHECK(nd == 2);
+}
+
 int main() {
     testSingle(); testSearchingAndTwoEcus(); testMultiFrameMultiPid(); testStatuses();
     testSupported(); testDtcs(); testMisc(); testPidDecode(); testSimRoundTrip(); testPerf();
     testInterleavedEcus(); testStrayContinuation(); testProtocolWithEcho(); testPerfGaps(); testSimShortCommand();
-    testNmea(); testSsm2(); testSsm1(); testSsm2Extras();
+    testNmea(); testSsm2(); testSsm1(); testSsm2Extras(); testSsm1Builtin();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -15,6 +15,7 @@ ssm2::InitInfo s_info{};
 ssm1::MapEntry s_map[16];
 int            s_mapN = 0;
 int            s_next = 0;               // SSM1 round-robin position
+uint8_t        s_romId1[3] = {0, 0, 0};  // SSM1 ROM ID (0 = unknown)
 uint8_t        s_rx[600];
 size_t         s_rxLen = 0;
 
@@ -172,11 +173,18 @@ bool ssm1Connect(const char* map, SsmInfo& info, char* err, size_t errLen) {
     info.ssm2 = false;
     if (haveId) snprintf(info.romId, sizeof info.romId, "ROM %02X%02X%02X", id[0], id[1], id[2]);
     else strlcpy(info.romId, "ROM ID ?", sizeof info.romId);
+    if (haveId) memcpy(s_romId1, id, 3); else memset(s_romId1, 0, 3);
+    // Your own ssm1_map wins; otherwise a built-in map for a known ROM ID.
     s_mapN = ssm1::parseMap(map, s_map, sizeof s_map / sizeof s_map[0]);
+    if (!s_mapN && haveId) {
+        const char* nm = "";
+        s_mapN = ssm1::builtinMap(id, s_map, sizeof s_map / sizeof s_map[0], &nm);
+        if (s_mapN) strlcpy(info.mapName, nm, sizeof info.mapName);
+    }
     s_next = 0;
     info.supported = 0;
     for (int i = 0; i < s_mapN; ++i) info.supported |= chBit(s_map[i].ch);
-    if (!s_mapN) snprintf(err, errLen, "SSM1 found: set ssm1_map");
+    if (!s_mapN) snprintf(err, errLen, "Unknown SSM1 ECU: set ssm1_map");
     return true;
 }
 
@@ -311,6 +319,16 @@ bool ssm2ReadList(const uint32_t* addrs, int n, uint8_t* vals) {
 bool ssmIsSsm2() { return s_mode == M_SSM2; }
 
 int ssmReadDtcs(Dtc* out, int cap) {
+    if (s_mode == M_SSM1) {
+        uint16_t a[16];
+        uint8_t v[16];
+        int n = ssm1::dtcAddresses(s_romId1, a, 16);
+        if (!n) return -2;
+        for (int i = 0; i < n; ++i)
+            if (!ssm1Read(a[i], v[i], 800)) return -1;
+        U.write(ssm1::STOP, 4);
+        return ssm1::decodeDtcs(s_romId1, a, v, n, out, cap);
+    }
     if (s_mode != M_SSM2) return -1;
     static uint32_t addrs[200];
     static uint8_t vals[200];

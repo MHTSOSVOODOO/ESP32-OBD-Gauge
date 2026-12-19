@@ -93,6 +93,15 @@ int parseMap(const char* s, MapEntry* out, int cap);
 // the frame before it (frames may be misaligned at the start). True if found.
 bool findFrame(const uint8_t* buf, size_t n, uint16_t addr, uint8_t& data);
 
+// Built-in address map for a known ROM ID (used when ssm1_map is empty).
+// Returns the number of entries (0 = unknown ECU) and a short description.
+int builtinMap(const uint8_t id[3], MapEntry* out, int cap, const char** name);
+
+// Trouble codes, for ECUs whose code bytes are known: (current, memorized)
+// address pairs like SSM2. Returns the number of addresses (0 = unknown).
+int dtcAddresses(const uint8_t id[3], uint16_t* out, int cap);
+int decodeDtcs(const uint8_t id[3], const uint16_t* addrs, const uint8_t* vals, int n, Dtc* out, int cap);
+
 // 3-byte ROM ID repeated in the buffer (seen at least twice), newest first.
 // probeAddr = the address the ECU was streaming before the ID request: its
 // <data hi lo> frames repeat too and must not be taken for an ID.
