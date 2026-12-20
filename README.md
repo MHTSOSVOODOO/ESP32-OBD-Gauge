@@ -146,8 +146,21 @@ they share one UART and the pins of the one not in use are left as inputs.
   lines is harmless — both are just logic inputs/outputs.
 
 **SSM2** reads the ECU's capability bits at connect, so only the channels your ECU supports appear: rpm, speed,
-coolant, intake air, MAP (and boost), throttle, load, fuel trims (A/F correction/learning #1/#2), ignition timing,
-MAF (and fuel rate/economy), atmospheric pressure and battery voltage. The status bar shows the ROM ID.
+coolant, intake air, MAP and boost (straight from the ECU's manifold relative pressure where it has it), throttle,
+load, fuel trims (A/F correction/learning #1/#2), ignition timing, MAF (and fuel rate/economy), atmospheric
+pressure, battery voltage, plus Subaru-only channels: **knock correction**, **injector pulse width**, **learned
+ignition timing**, **wastegate duty**, front/rear **O2 voltage**, air-flow and throttle **sensor voltages**,
+**fuel temperature** and **idle valve duty**. They show "n/a" on an ELM327. The status bar shows the ROM ID.
+
+**Trouble codes over SSM2:** the Codes page reads the ECU's **current** and **memorized** codes. Newer ECUs
+report P-codes; older ones the Subaru 2-digit codes, shown as e.g. `SU24` (look them up in the service manual for
+your model). Which kind, and which code ranges exist, comes from the ECU's capability bytes. **Clear** on that page
+does what the dealer tool's "clear memory" does: it erases the codes **and the ECU's learned values** (fuel trims,
+idle), like disconnecting the battery. Turn the ignition off for 10 s afterwards. SSM1 has no code reading yet.
+
+**Switches:** type `sw` in the raw terminal (web page) or `raw sw` on the console to list the on/off states your
+ECU reports (idle switch, neutral, A/C, knock signal, O2 rich, fuel pump relay, fan relays, brake/clutch where
+fitted).
 
 **SSM1** has no standard memory map: every ECU keeps its values at different addresses, and the published lists
 for 1990s Imprezas aren't reliable enough to ship as defaults. So SSM1 connects, shows the ECU's **ROM ID**, and
@@ -166,8 +179,7 @@ addresses and prints the bytes (e.g. `raw 1338 1336`; on SSM2, `raw 0E 0F` reads
 and see what follows it.
 
 Speed: SSM2 at 4800 baud manages roughly 5–8 requests per second (all on-screen channels in each request);
-SSM1 reads one address at a time, a few per second, so keep its map short. Reading trouble codes over SSM isn't
-implemented yet (the Codes page says so).
+SSM1 reads one address at a time, a few per second, so keep its map short.
 
 ## Flashing
 
@@ -243,7 +255,8 @@ firmware/OBDGauge/   Arduino sketch
   ElmSim.*           simulated ELM327 + car for Demo mode and tests              [pure C++]
   Perf.*             acceleration timer                                          [pure C++]
   Nmea.*             NMEA RMC/GGA parser + GPS clock                             [pure C++]
-  SsmProto.*         Subaru SSM1/SSM2 packets, capability bits, SSM1 map parser [pure C++]
+  SsmProto.*         Subaru SSM1/SSM2 packets, capability bits, codes, switches  [pure C++]
+  SsmDtcTable.h      SSM2 trouble-code bit table (address/bit -> code, generated)
   Ssm.*              Subaru SSM link on UART2 (no ELM327)
   Gps.*, Input.*     GPS speed task, rotary encoder + buttons (ESP32-C5 build)
   Transport.*        Wi-Fi TCP / Bluetooth SPP / Demo links

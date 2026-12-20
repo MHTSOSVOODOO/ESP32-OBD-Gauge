@@ -63,7 +63,7 @@ async function live(){try{const d=await j('/api/live');const s=d.status;
 $('#st').innerHTML=`${esc(s.link)}: <b>${esc(s.state)}</b>${s.rate?` &middot; ${s.rate} PID/s`:''}<br>${esc(s.elm)} ${esc(s.protocol)}${s.mil?' <span class=mil>&#9679; MIL</span>':''}${s.gps?` &middot; GPS ${s.gps.fix?s.gps.sats+' sats':'no fix'}`:''}`;
 $('#live').innerHTML=d.ch.map(c=>`<div class="tile"><small>${esc(c.name)}</small><span>${c.v??'--'}</span><em>${esc(c.u)}</em></div>`).join('')}catch(e){$('#st').textContent='offline'}}
 function showDtc(d){$('#dtcmsg').innerHTML=(d.busy?'Working...':esc(d.message||'-'))+(d.milKnown?` &middot; MIL ${d.milOn?'<span class=mil>ON</span>':'off'}`:'');
-$('#codes').innerHTML=d.codes.map(c=>`<span class="${c.k==3?'':'p'}">${c.c} <small>${c.k==3?'stored':c.k==7?'pending':'permanent'}</small></span>`).join('')}
+$('#codes').innerHTML=d.codes.map(c=>`<span class="${c.k==3||c.k==16?'':'p'}">${esc(c.c)} <small>${{3:'stored',7:'pending',10:'permanent',16:'current',17:'memorized'}[c.k]||''}</small></span>`).join('')}
 async function dtc(a){await post('/api/dtc?action='+a);let d;for(let i=0;i<40;i++){await new Promise(r=>setTimeout(r,500));d=await j('/api/dtc');showDtc(d);if(!d.busy)break}}
 async function raw(){const c=$('#cmd').value.trim();if(!c)return;const before=(await j('/api/raw')).seq;await post('/api/raw','cmd='+encodeURIComponent(c));
 for(let i=0;i<30;i++){await new Promise(r=>setTimeout(r,300));const r=await j('/api/raw');if(r.seq!=before){$('#out').textContent=r.text;break}}}

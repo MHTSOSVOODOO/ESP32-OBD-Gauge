@@ -15,6 +15,8 @@ static int fails = 0, passes = 0;
 struct Ssm2Ecu : SimEcu {
     std::map<uint32_t, uint8_t> mem; std::vector<uint8_t> in; std::deque<std::pair<uint64_t, uint8_t>> out;
     bool silent = false; int replyDelayMs = 20; int requests = 0;
+    std::vector<uint8_t> flags = std::vector<uint8_t>(48, 0);
+    int clears = 0;
     Ssm2Ecu() { mem[0x0E] = 0x1A; mem[0x0F] = 0xF8; mem[0x08] = 0x7B; mem[0x10] = 0x32; mem[0x1C] = 0xB0;
                 mem[0x0D] = 0xB4; mem[0x23] = 0x65; mem[0x80F010] = 0x55; }
     void reply(const std::vector<uint8_t>& p) {
@@ -30,7 +32,11 @@ struct Ssm2Ecu : SimEcu {
         std::vector<uint8_t> d(in.begin() + 4, in.begin() + 4 + in[3]); in.clear(); ++requests;
         if (silent) return;
         if (d[0] == 0xBF) { std::vector<uint8_t> r = {0xFF, 0xA2, 0x10, 0x11, 0x1E, 0x10, 0x52, 0x21, 0x06};
-                            std::vector<uint8_t> f(48, 0); f[0] = 0xFF; f[1] = 0xF8; f[2] = 0x81; r.insert(r.end(), f.begin(), f.end()); reply(r); }
+                            std::vector<uint8_t> f = flags; f[0] |= 0xFF; f[1] |= 0xF8; f[2] |= 0x81; r.insert(r.end(), f.begin(), f.end()); reply(r); }
+        else if (d[0] == 0xB8 && d.size() == 5) {
+            uint32_t a = (d[1] << 16) | (d[2] << 8) | d[3];
+            if (a == 0x60 && d[4] == 0x40) { ++clears; for (uint32_t x = 0x8E; x <= 0xCD; ++x) mem[x] = 0; }
+            reply({0xF8, d[4]}); }
         else if (d[0] == 0xA8) { std::vector<uint8_t> r = {0xE8}; for (size_t i = 2; i + 2 < d.size(); i += 3) r.push_back(mem[(d[i] << 16) | (d[i + 1] << 8) | d[i + 2]]); reply(r); }
     }
     void tick() override { while (!out.empty() && out.front().first <= g_us) { Serial2.rx.push_back(out.front().second); out.pop_front(); } }
@@ -84,6 +90,26 @@ int main() {
       CHECK(got == 0 && asked == chBit(CH_RPM)); printf("SSM2 silent poll took %llu ms\n", (unsigned long long)((g_us - s0) / 1000));
       ssmClose(); CHECK(raw("0E") == String("(no SSM connection)"));
     }
+    // ── SSM2 trouble codes, clear memory, switches ──
+    { Ssm2Ecu ecu; Serial2.ecu = &ecu;
+      ecu.flags[29] = 0x10;                       // OBD-format codes 0x8E-0xAD
+      ecu.flags[12] = 0x40 | 0x80;                // idle + neutral switches
+      ecu.mem[0x8E] = 0x01;                       // P0335 current
+      ecu.mem[0xAF] = 0x02;                       // P0103 memorized
+      ecu.mem[0x62] = 0x40;                       // idle switch on, neutral off
+      CHECK(ssmConnect(SSMSEL_2, "", info, err, sizeof err));
+      Dtc d[24];
+      uint64_t t0 = g_us;
+      int n = ssmReadDtcs(d, 24);
+      printf("SSM2 codes: %d read in %llu ms:", n, (unsigned long long)((g_us - t0) / 1000));
+      for (int i = 0; i < n; ++i) printf(" %s(%s)", d[i].code, d[i].kind == DTC_SSM_CURRENT ? "cur" : "mem");
+      printf("\n");
+      CHECK(n == 2 && !strcmp(d[0].code, "P0335") && !strcmp(d[1].code, "P0103"));
+      String sw = ssmSwitchText(); printf("SSM2 switches:\n%s", sw.c_str());
+      CHECK(sw == String("Idle switch: ON\nNeutral: off\n"));
+      CHECK(ssmClearMemory()); CHECK(ecu.clears == 1);
+      CHECK(ssmReadDtcs(d, 24) == 0);
+      ssmClose(); CHECK(ssmReadDtcs(d, 24) == -1); }
     // ── SSM1 ECU, auto (SSM2 tried first) ──
     { Ssm1Ecu ecu; Serial2.ecu = &ecu; memset(&gLive, 0, sizeof gLive);
       uint64_t t0 = g_us;

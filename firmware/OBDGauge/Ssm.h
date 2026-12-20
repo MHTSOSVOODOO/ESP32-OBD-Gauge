@@ -13,6 +13,7 @@
 #include <Arduino.h>
 #include "Config.h"
 #include "Pids.h"
+#include "ElmParse.h"   // Dtc
 
 enum SsmSelect : uint8_t { SSMSEL_AUTO = 0, SSMSEL_2 = 1, SSMSEL_1 = 2 };
 
@@ -31,5 +32,13 @@ bool        ssmConnect(uint8_t select, const char* map, SsmInfo& info, char* err
 ChannelMask ssmPoll(ChannelMask due, ChannelMask* asked);
 // Console / web explorer: "1338 1336" or "read 0E,0F" -> "1338=44 1336=19"
 String      ssmRawRead(const char* args);
+// SSM2 only. Read current + memorized trouble codes. Returns count, or -1 if
+// the ECU didn't answer / this isn't an SSM2 link.
+int         ssmReadDtcs(Dtc* out, int cap);
+// SSM2 only: clear the ECU's memory (codes and learned values).
+bool        ssmClearMemory();
+// SSM2 only: "Idle switch ON, Neutral off, ..." for the switches the ECU has.
+String      ssmSwitchText();
+bool        ssmIsSsm2();
 void        ssmClose();
 #endif

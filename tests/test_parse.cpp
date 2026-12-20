@@ -372,11 +372,70 @@ static void testSsm1() {
     CHECK(!ssm1::findRomId(only, sizeof only, rid, 0x8000));
 }
 
+static void testSsm2Extras() {
+    // capability bytes: OBD-format codes in 0x8E-0xAD (byte 30 bit 5), knock, IPW, WGDC, rel. boost
+    std::vector<uint8_t> f(48, 0);
+    f[0] = 0xFF; f[1] = 0xFC; f[2] = 0xFF; f[3] = 0x8A; f[4] = 0x08; f[5] = 0x40;
+    f[29] = 0x10;                                   // FreeSSM byte 29 bit 4: codes 0x8E-0xAD
+    f[12] = 0x02 | 0x40 | 0x80;                     // switches: A/C, idle, neutral (byte 13)
+    std::vector<uint8_t> init = {0xFF, 0xA2, 0x10, 0x11, 0x1E, 0x10, 0x52, 0x21, 0x06};
+    init.insert(init.end(), f.begin(), f.end());
+    ssm2::InitInfo info;
+    CHECK(ssm2::parseInit(init.data(), init.size(), info));
+    ChannelMask sup = ssm2::supported(info);
+    CHECK(sup & chBit(CH_KNOCK)); CHECK(sup & chBit(CH_IPW)); CHECK(sup & chBit(CH_WGDC));
+    CHECK(sup & chBit(CH_BOOST)); CHECK(sup & chBit(CH_O2_FRONT)); CHECK(sup & chBit(CH_ISC));
+    CHECK(sup & chBit(CH_LEARN_TIMING)); CHECK(sup & chBit(CH_FUEL_TEMP));
+    CHECK(!(sup & chBit(CH_O2_REAR)));               // byte 2 bit 2 clear
+    // decode knock 0x7A -> -3 deg, IPW 0x0A -> 2.56 ms, boost 0xD0 -> +80 kPa, WGDC 0x80 -> 50.2 %
+    uint8_t pay[160]; Channel order[32]; int no;
+    ChannelMask want = chBit(CH_KNOCK) | chBit(CH_IPW) | chBit(CH_BOOST) | chBit(CH_WGDC) | chBit(CH_O2_FRONT);
+    size_t pl = ssm2::buildRead(want, sup, pay, sizeof pay, order, &no);
+    CHECK(no == 5 && pl == 2 + 3 * 6);
+    // order follows the parameter table: O2 front(2 bytes), knock, IPW, boost, WGDC
+    const uint8_t rep[] = {0xE8, 0x00, 0x96, 0x7A, 0x0A, 0xD0, 0x80};
+    SsmVals v;
+    CHECK(ssm2::decodeRead(rep, sizeof rep, order, no, ssmCb, &v) == 5);
+    NEAR(v.v[CH_O2_FRONT], 0.75f, 0.001f); NEAR(v.v[CH_KNOCK], -3.0f, 0.001f); NEAR(v.v[CH_IPW], 2.56f, 0.001f);
+    NEAR(v.v[CH_BOOST], 80.0f, 0.001f); NEAR(v.v[CH_WGDC], 50.2f, 0.1f);
+
+    // trouble codes, OBD format: 32 current + 32 memorized bytes
+    uint32_t addrs[200];
+    int na = ssm2::dtcAddresses(info, addrs, 200);
+    CHECK(na == 64 && addrs[0] == 0x8E && addrs[1] == 0xAE);
+    std::vector<uint8_t> vals(na, 0);
+    vals[0] = 0x01;                                  // 0x8E bit 1: P0335 current
+    vals[3] = 0x02;                                  // 0x8F memorized (0xAF) bit 2: P0103
+    Dtc d[8];
+    int nd = ssm2::decodeDtcs(info, addrs, vals.data(), na, d, 8);
+    CHECK(nd == 2);
+    CHECK(!strcmp(d[0].code, "P0335") && d[0].kind == DTC_SSM_CURRENT);
+    CHECK(!strcmp(d[1].code, "P0103") && d[1].kind == DTC_SSM_MEMORIZED);
+    // old Subaru 2-digit format (byte 29 bit 7)
+    f[29] = 0x80;
+    std::vector<uint8_t> init2(init.begin(), init.begin() + 9); init2.insert(init2.end(), f.begin(), f.end());
+    ssm2::InitInfo info2;
+    CHECK(ssm2::parseInit(init2.data(), init2.size(), info2));
+    na = ssm2::dtcAddresses(info2, addrs, 200);
+    CHECK(na == 20 && addrs[0] == 0x8E && addrs[1] == 0xA4);
+    std::vector<uint8_t> v2(na, 0);
+    v2[0] = 0x80; v2[1] = 0x08;                       // code 11 current, code 21 memorized
+    nd = ssm2::decodeDtcs(info2, addrs, v2.data(), na, d, 8);
+    CHECK(nd == 2 && !strcmp(d[0].code, "SU11") && !strcmp(d[1].code, "SU21"));
+    CHECK(d[0].kind == DTC_SSM_CURRENT && d[1].kind == DTC_SSM_MEMORIZED);
+    // clear memory packet and switches
+    uint8_t cm[5];
+    CHECK(ssm2::buildClearMemory(cm) == 5 && cm[0] == 0xB8 && cm[3] == 0x60 && cm[4] == 0x40);
+    int nsw = 0;
+    for (int i = 0; i < ssm2::kNSwitches; ++i) if (ssm2::switchSupported(info, ssm2::kSwitches[i])) ++nsw;
+    CHECK(nsw == 3);
+}
+
 int main() {
     testSingle(); testSearchingAndTwoEcus(); testMultiFrameMultiPid(); testStatuses();
     testSupported(); testDtcs(); testMisc(); testPidDecode(); testSimRoundTrip(); testPerf();
     testInterleavedEcus(); testStrayContinuation(); testProtocolWithEcho(); testPerfGaps(); testSimShortCommand();
-    testNmea(); testSsm2(); testSsm1();
+    testNmea(); testSsm2(); testSsm1(); testSsm2Extras();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -20,7 +20,14 @@ DtcReport s_dtc;
 String    s_raw;
 uint32_t  s_rawSeq = 0;
 
-volatile ChannelMask s_wanted = 0;
+ChannelMask s_wanted = 0;           // 64-bit: written by the UI task, read here -> s_wantMux
+portMUX_TYPE s_wantMux = portMUX_INITIALIZER_UNLOCKED;
+ChannelMask wantedNow() {
+    portENTER_CRITICAL(&s_wantMux);
+    ChannelMask m = s_wanted;
+    portEXIT_CRITICAL(&s_wantMux);
+    return m;
+}
 volatile bool s_perf = false;
 volatile bool s_relink = false;
 
@@ -277,7 +284,9 @@ bool recent(const ChannelValue& v, uint32_t now, uint32_t ms) {
 }
 
 void derive(uint32_t now, ChannelMask want) {
-    if (want & chBit(CH_BOOST)) {
+    // Boost from MAP - baro, unless the Subaru ECU reports it directly.
+    const bool directBoost = s_ssmMode && (s_ssmSup & chBit(CH_BOOST));
+    if ((want & chBit(CH_BOOST)) && !directBoost) {
         ChannelValue map = gLive.get(CH_MAP);
         if (recent(map, now, 1000)) {
             ChannelValue baro = gLive.get(CH_BARO);
@@ -311,7 +320,7 @@ void pollOnce() {
         // Speed as fast as possible; keep the alarm channels alive slowly.
         want = chBit(CH_SPEED) | chBit(CH_RPM) | chBit(CH_COOLANT) | chBit(CH_OIL_TEMP) | chBit(CH_BATTERY);
     } else {
-        ChannelMask direct = s_wanted;
+        ChannelMask direct = wantedNow();
         want = expandDependencies(direct);
         // MAF is only needed for fuel rate when the car lacks PID 5E.
         if (!(direct & chBit(CH_MAF)) && pidSupported(s_supported, 0x5E) && s_miss[CH_FUEL_RATE] < 5)
@@ -488,8 +497,10 @@ void doRaw(const char* cmd) {
 #if HAS_SSM
     if (s_ssmMode) {
         bool at = (cmd[0] == 'a' || cmd[0] == 'A') && (cmd[1] == 't' || cmd[1] == 'T');
+        bool sw = !strcasecmp(cmd, "sw") || !strcasecmp(cmd, "switches");
         String r = String("> ") + cmd + "\n" +
-                   (at ? String("(no ELM327 on the SSM link - send hex ECU addresses, e.g. 0E 0F)") : ssmRawRead(cmd));
+                   (at ? String("(no ELM327 on the SSM link - send hex ECU addresses, e.g. 0E 0F, or sw)")
+                       : sw ? ssmSwitchText() : ssmRawRead(cmd));
         Serial.println(r);
         Lock l;
         s_raw = r;
@@ -529,11 +540,22 @@ void doDtcRead() {
     static DtcReport rep;
     rep = DtcReport();
     ObdState st = curState();
+#if HAS_SSM
     if (s_ssmMode) {
-        strlcpy(rep.message, "Codes not readable over SSM yet", sizeof rep.message);
+        if (st != OBD_RUNNING) strlcpy(rep.message, "No connection to the ECU", sizeof rep.message);
+        else if (!ssmIsSsm2()) strlcpy(rep.message, "Codes need SSM2 (K-line)", sizeof rep.message);
+        else {
+            int n = ssmReadDtcs(rep.codes, MAX_DTCS);
+            rep.ok = n >= 0;
+            if (n > 0) rep.count = n;
+            if (!rep.ok) strlcpy(rep.message, "Could not read codes", sizeof rep.message);
+            else if (rep.count == 0) strlcpy(rep.message, "No trouble codes", sizeof rep.message);
+            else snprintf(rep.message, sizeof rep.message, "%d code%s", rep.count, rep.count == 1 ? "" : "s");
+        }
         finishDtc(rep);
         return;
     }
+#endif
     if (st != OBD_RUNNING || !s_link) {
         strlcpy(rep.message, "No connection to the car", sizeof rep.message);
         finishDtc(rep);
@@ -561,7 +583,16 @@ void doDtcRead() {
 }
 
 void doDtcClear() {
-    if (s_ssmMode) { doDtcRead(); return; }
+#if HAS_SSM
+    if (s_ssmMode) {
+        bool ok = curState() == OBD_RUNNING && ssmIsSsm2() && ssmClearMemory();
+        doDtcRead();
+        Lock l;
+        if (!ok) strlcpy(s_dtc.message, "Clear failed (SSM2 only)", sizeof s_dtc.message);
+        else strlcpy(s_dtc.message, "Cleared: ignition off 10 s", sizeof s_dtc.message);
+        return;
+    }
+#endif
     if (curState() != OBD_RUNNING || !s_link) {
         static DtcReport rep;
         rep = DtcReport();
@@ -609,8 +640,13 @@ int s_ssmFails = 0;
 
 void ssmPollOnce() {
     const uint32_t now = millis();
+    const ChannelMask shown = wantedNow();
     ChannelMask want = s_perf ? (chBit(CH_SPEED) | chBit(CH_RPM) | chBit(CH_COOLANT) | chBit(CH_BATTERY))
-                              : expandDependencies(s_wanted);
+                              : expandDependencies(shown);
+    // The ECU reports boost itself: don't spend K-line time on MAP and baro
+    // just to work it out, unless they're on screen in their own right.
+    if (!s_perf && (s_ssmSup & chBit(CH_BOOST)))
+        want &= ~((chBit(CH_MAP) | chBit(CH_BARO)) & ~shown);
     // Boost, fuel rate and economy aren't read from the ECU: they're worked
     // out from MAP/MAF/speed by derive(), which needs them left in `want`.
     const ChannelMask readable = want & s_ssmSup;
@@ -629,7 +665,7 @@ void ssmPollOnce() {
         return;
     }
     s_ssmFails = 0;
-    s_rateCount += __builtin_popcount(got & ~chBit(CH_ECU_VOLT));
+    s_rateCount += chCount(got & ~chBit(CH_ECU_VOLT));
     derive(millis(), want);
 }
 
@@ -777,7 +813,12 @@ void obdBegin() {
 #endif
 }
 
-void obdSetWanted(ChannelMask m, bool perf) { s_wanted = m; s_perf = perf; }
+void obdSetWanted(ChannelMask m, bool perf) {
+    portENTER_CRITICAL(&s_wantMux);
+    s_wanted = m;
+    portEXIT_CRITICAL(&s_wantMux);
+    s_perf = perf;
+}
 void obdRelink() { s_relink = true; }
 
 ObdStatus obdStatus() { Lock l; return s_status; }
@@ -800,7 +841,7 @@ bool obdChannelSupported(Channel ch) {
     if (s_ssmMode) {
         ChannelMask sup = s_ssmSup;
         switch (ch) {
-            case CH_BOOST:     return sup & chBit(CH_MAP);
+            case CH_BOOST:     return sup & (chBit(CH_MAP) | chBit(CH_BOOST));
             case CH_FUEL_RATE: return sup & chBit(CH_MAF);
             case CH_ECONOMY:   return (sup & chBit(CH_MAF)) && (sup & chBit(CH_SPEED));
             default:           return sup & chBit(ch);

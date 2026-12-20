@@ -40,12 +40,23 @@ enum Channel : uint8_t {
     CH_RUNTIME,
     CH_GPS_SPEED,   // from the GPS receiver (ESP32-C5 build)
     CH_GPS_SATS,
+    // Subaru SSM only (no mode 01 PID). Appended so saved tile slots keep their meaning.
+    CH_KNOCK,       // knock correction
+    CH_IPW,         // injector pulse width
+    CH_LEARN_TIMING,// learned ignition timing
+    CH_WGDC,        // primary wastegate duty
+    CH_O2_FRONT,    // front O2 sensor voltage
+    CH_O2_REAR,     // rear O2 sensor voltage
+    CH_MAF_VOLT,    // air flow sensor voltage
+    CH_TPS_VOLT,    // throttle sensor voltage
+    CH_FUEL_TEMP,
+    CH_ISC,         // idle speed control valve duty
     CH_COUNT
 };
 
 enum UnitKind : uint8_t {
     U_NONE, U_RPM, U_SPEED, U_TEMP, U_KPA, U_BOOST, U_PERCENT, U_VOLT,
-    U_DEG, U_GPS, U_LPH, U_L100, U_SEC, U_LAMBDA
+    U_DEG, U_GPS, U_LPH, U_L100, U_SEC, U_LAMBDA, U_MS
 };
 
 enum PollClass : uint8_t { POLL_FAST, POLL_MED, POLL_SLOW };
@@ -71,9 +82,10 @@ bool pidDecode(uint8_t pid, const uint8_t* d, float& out);
 Channel pidToChannel(uint8_t pid);
 
 // Bitmask helpers for "which channels does the UI want right now".
-typedef uint32_t ChannelMask;
-static_assert(CH_COUNT <= 32, "ChannelMask is 32 bits");
-inline ChannelMask chBit(Channel c) { return (ChannelMask)1u << c; }
+typedef uint64_t ChannelMask;
+static_assert(CH_COUNT <= 64, "ChannelMask is 64 bits");
+inline ChannelMask chBit(Channel c) { return (ChannelMask)1 << c; }
+inline int chCount(ChannelMask m) { return __builtin_popcountll(m); }
 
 // Expand derived channels into the raw channels needed to compute them.
 ChannelMask expandDependencies(ChannelMask wanted);
