@@ -9,6 +9,12 @@
  *   ESP32-C5 (the ESP32-C5 Wardriver prototype)      -> Wi-Fi, rotary encoder + 3 buttons,
  *                                                       u-blox GPS for speed
  *
+ * One board is picked by a define instead, because it has the same chip as the
+ * ESP32 DevKit (the CI builds it with -DBOARD_E32R40T):
+ *   BOARD_E32R40T  4.0" ESP32-32E display board (LCDwiki E32R40T/E32N40T,
+ *                  sold by diymore and others): ST7796S 480x320 + XPT2046
+ *                  touch, speaker amp, RGB LED. The 320x240 UI is scaled 4/3.
+ *
  * Display: 2.4" / 2.8" 240x320 SPI TFT (ILI9341 or ST7789, chosen at runtime
  * in Settings). ESP32/S3 use the XPT2046 touch controller on the same SPI bus.
  * Edit the pin numbers below if your wiring differs.
@@ -19,11 +25,48 @@
 #include "sdkconfig.h"
 #include "soc/soc_caps.h"
 
+// Building the 4.0" ESP32-32E board in the Arduino IDE? Uncomment:
+// #define BOARD_E32R40T
+
 #define FW_NAME     "OBD Gauge"
 #define FW_VERSION  "1.0.0"
 
 // ── Board profiles ────────────────────────────────────────────────────────
-#if defined(CONFIG_IDF_TARGET_ESP32)
+#if defined(BOARD_E32R40T)
+  #if !defined(CONFIG_IDF_TARGET_ESP32)
+    #error "BOARD_E32R40T is an ESP32 (ESP32-32E) board: build for ESP32"
+  #endif
+  // 4.0" ESP32-32E display board. Pins per the LCDwiki E32R40T pin table.
+  #define BOARD_NAME      "ESP32 4.0in"
+  #define LCD_SPI_HOST    SPI2_HOST  // HSPI: its IOMUX pins are 14/13/12/15
+  #define PIN_LCD_SCLK    14
+  #define PIN_LCD_MOSI    13
+  #define PIN_LCD_MISO    12     // shared with touch
+  #define PIN_LCD_CS      15
+  #define PIN_LCD_DC       2
+  #define PIN_LCD_RST     -1     // tied to EN (resets with the ESP32)
+  #define PIN_LCD_BL      27
+  #define PIN_TOUCH_CS    33
+  #define PIN_TOUCH_IRQ   36
+  #define PIN_SD_CS        5     // card slot not used: held deselected
+  #define PIN_BUTTON       0     // BOOT key
+  #define PIN_BUZZER      26     // speaker amp input (DAC pin), driven with a PWM tone
+  #define PIN_SPK_EN       4     // amp enable, LOW = on
+  #define PIN_LED_R       22     // RGB LED, common anode (LOW = lit): kept off
+  #define PIN_LED_G       16
+  #define PIN_LED_B       17
+  // Subaru SSM on the board's connectors (UART2 via the GPIO matrix):
+  //   I2C socket: IO25 / IO32 -> SSM2 (K-line)
+  //   SPI socket: IO21 (CS) / IO19 (MISO, shared with the unused SD slot) -> SSM1
+  #define PIN_SSM2_TX     32     // I2C socket "SDA" -> L9637D TX (pin 4)
+  #define PIN_SSM2_RX     25     // I2C socket "SCL" <- Schottky + pull-up <- L9637D RX
+  #define PIN_SSM1_TX     21     // SPI socket "CS"  -> 74AHCT1G125 -> ECU SSM1 RX
+  #define PIN_SSM1_RX     19     // SPI socket "MISO" <- Schottky + pull-up <- ECU SSM1 TX
+  #define LCD_PANEL_ST7796 1     // fixed panel; the "panel" setting picks RGB/BGR order
+  #define DISP_SCALE43     1     // 320x240 UI drawn at 4/3 into 427x320, centred
+  #define PANEL_W        480     // landscape size of the physical panel
+  #define PANEL_H        320
+#elif defined(CONFIG_IDF_TARGET_ESP32)
   // ESP32-DevKitC (WROOM-32). Display on VSPI's IOMUX pins (fastest path).
   #define BOARD_NAME      "ESP32"
   #define LCD_SPI_HOST    SPI3_HOST
@@ -129,10 +172,24 @@
   #define HAS_BT_CLASSIC 0
 #endif
 
+#ifndef DISP_SCALE43
+  #define DISP_SCALE43 0
+#endif
+#ifndef PANEL_W
+  #define PANEL_W 320
+  #define PANEL_H 240
+#endif
+
 // ── Display geometry (landscape) ──────────────────────────────────────────
 #define SCR_W        320
 #define SCR_H        240
-#define STRIP_H       40      // render strip height (SCR_H must be a multiple)
+#if DISP_SCALE43
+  #define STRIP_H     24      // UI rows per strip (multiple of 3; becomes 32 panel rows)
+  #define OUT_W      427      // ceil(320 * 4 / 3)
+  #define OUT_X       ((PANEL_W - OUT_W) / 2)
+#else
+  #define STRIP_H     40      // render strip height (SCR_H must be a multiple)
+#endif
 #define STATUS_H      18      // top status bar
 
 // ── SPI clocks ────────────────────────────────────────────────────────────

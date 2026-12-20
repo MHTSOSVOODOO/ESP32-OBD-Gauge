@@ -10,6 +10,7 @@
 #include "Perf.h"
 #include "Nmea.h"
 #include "SsmProto.h"
+#include "Scale43.h"
 #include <vector>
 #include <string>
 
@@ -372,11 +373,137 @@ static void testSsm1() {
     CHECK(!ssm1::findRomId(only, sizeof only, rid, 0x8000));
 }
 
+static void testSsm2Extras() {
+    // capability bytes: OBD-format codes in 0x8E-0xAD (byte 30 bit 5), knock, IPW, WGDC, rel. boost
+    std::vector<uint8_t> f(48, 0);
+    f[0] = 0xFF; f[1] = 0xFC; f[2] = 0xFF; f[3] = 0x8A; f[4] = 0x08; f[5] = 0x40;
+    f[29] = 0x10;                                   // FreeSSM byte 29 bit 4: codes 0x8E-0xAD
+    f[12] = 0x02 | 0x40 | 0x80;                     // switches: A/C, idle, neutral (byte 13)
+    std::vector<uint8_t> init = {0xFF, 0xA2, 0x10, 0x11, 0x1E, 0x10, 0x52, 0x21, 0x06};
+    init.insert(init.end(), f.begin(), f.end());
+    ssm2::InitInfo info;
+    CHECK(ssm2::parseInit(init.data(), init.size(), info));
+    ChannelMask sup = ssm2::supported(info);
+    CHECK(sup & chBit(CH_KNOCK)); CHECK(sup & chBit(CH_IPW)); CHECK(sup & chBit(CH_WGDC));
+    CHECK(sup & chBit(CH_BOOST)); CHECK(sup & chBit(CH_O2_FRONT)); CHECK(sup & chBit(CH_ISC));
+    CHECK(sup & chBit(CH_LEARN_TIMING)); CHECK(sup & chBit(CH_FUEL_TEMP));
+    CHECK(!(sup & chBit(CH_O2_REAR)));               // byte 2 bit 2 clear
+    // decode knock 0x7A -> -3 deg, IPW 0x0A -> 2.56 ms, boost 0xD0 -> +80 kPa, WGDC 0x80 -> 50.2 %
+    uint8_t pay[160]; Channel order[32]; int no;
+    ChannelMask want = chBit(CH_KNOCK) | chBit(CH_IPW) | chBit(CH_BOOST) | chBit(CH_WGDC) | chBit(CH_O2_FRONT);
+    size_t pl = ssm2::buildRead(want, sup, pay, sizeof pay, order, &no);
+    CHECK(no == 5 && pl == 2 + 3 * 6);
+    // order follows the parameter table: O2 front(2 bytes), knock, IPW, boost, WGDC
+    const uint8_t rep[] = {0xE8, 0x00, 0x96, 0x7A, 0x0A, 0xD0, 0x80};
+    SsmVals v;
+    CHECK(ssm2::decodeRead(rep, sizeof rep, order, no, ssmCb, &v) == 5);
+    NEAR(v.v[CH_O2_FRONT], 0.75f, 0.001f); NEAR(v.v[CH_KNOCK], -3.0f, 0.001f); NEAR(v.v[CH_IPW], 2.56f, 0.001f);
+    NEAR(v.v[CH_BOOST], 80.0f, 0.001f); NEAR(v.v[CH_WGDC], 50.2f, 0.1f);
+
+    // trouble codes, OBD format: 32 current + 32 memorized bytes
+    uint32_t addrs[200];
+    int na = ssm2::dtcAddresses(info, addrs, 200);
+    CHECK(na == 64 && addrs[0] == 0x8E && addrs[1] == 0xAE);
+    std::vector<uint8_t> vals(na, 0);
+    vals[0] = 0x01;                                  // 0x8E bit 1: P0335 current
+    vals[3] = 0x02;                                  // 0x8F memorized (0xAF) bit 2: P0103
+    Dtc d[8];
+    int nd = ssm2::decodeDtcs(info, addrs, vals.data(), na, d, 8);
+    CHECK(nd == 2);
+    CHECK(!strcmp(d[0].code, "P0335") && d[0].kind == DTC_SSM_CURRENT);
+    CHECK(!strcmp(d[1].code, "P0103") && d[1].kind == DTC_SSM_MEMORIZED);
+    // old Subaru 2-digit format (byte 29 bit 7)
+    f[29] = 0x80;
+    std::vector<uint8_t> init2(init.begin(), init.begin() + 9); init2.insert(init2.end(), f.begin(), f.end());
+    ssm2::InitInfo info2;
+    CHECK(ssm2::parseInit(init2.data(), init2.size(), info2));
+    na = ssm2::dtcAddresses(info2, addrs, 200);
+    CHECK(na == 20 && addrs[0] == 0x8E && addrs[1] == 0xA4);
+    std::vector<uint8_t> v2(na, 0);
+    v2[0] = 0x80; v2[1] = 0x08;                       // code 11 current, code 21 memorized
+    nd = ssm2::decodeDtcs(info2, addrs, v2.data(), na, d, 8);
+    CHECK(nd == 2 && !strcmp(d[0].code, "SU11") && !strcmp(d[1].code, "SU21"));
+    CHECK(d[0].kind == DTC_SSM_CURRENT && d[1].kind == DTC_SSM_MEMORIZED);
+    // clear memory packet and switches
+    uint8_t cm[5];
+    CHECK(ssm2::buildClearMemory(cm) == 5 && cm[0] == 0xB8 && cm[3] == 0x60 && cm[4] == 0x40);
+    int nsw = 0;
+    for (int i = 0; i < ssm2::kNSwitches; ++i) if (ssm2::switchSupported(info, ssm2::kSwitches[i])) ++nsw;
+    CHECK(nsw == 3);
+}
+
+static void testSsm1Builtin() {
+    ssm1::MapEntry m[16];
+    const char* nm = nullptr;
+    const uint8_t legacy93[3] = {0x73, 0x34, 0x25};
+    int n = ssm1::builtinMap(legacy93, m, 16, &nm);
+    CHECK(n == 12 && !strcmp(nm, "92-93 Legacy turbo"));
+    CHECK(m[0].ch == CH_RPM && m[0].addr == 0x1338);
+    // knock: raw 0x78 -> (120-128)/4 = -2 deg ; alpha raw 0x90 -> +12.5 %
+    for (int i = 0; i < n; ++i) {
+        if (m[i].ch == CH_KNOCK) NEAR(0x78 * m[i].scale + m[i].offset, -2.0f, 0.001f);
+        if (m[i].ch == CH_STFT1) NEAR(0x90 * m[i].scale + m[i].offset, 12.5f, 0.001f);
+        if (m[i].ch == CH_COOLANT) NEAR(0x87 * m[i].scale + m[i].offset, 85.0f, 0.001f);
+    }
+    const uint8_t a301[3] = {0xA3, 0x01, 0x13};
+    n = ssm1::builtinMap(a301, m, 16, &nm);
+    CHECK(n == 6 && !strcmp(nm, "97-99 2.0 turbo") && m[0].addr == 0x0009);
+    const uint8_t sti95[3] = {0x74, 0x40, 0x14};
+    CHECK(ssm1::builtinMap(sti95, m, 16, &nm) == 6);
+    const uint8_t svx[3] = {0x72, 0x25, 0x10};
+    CHECK(ssm1::builtinMap(svx, m, 16, &nm) == 0);
+    // codes
+    uint16_t a[8];
+    CHECK(ssm1::dtcAddresses(svx, a, 8) == 0);
+    n = ssm1::dtcAddresses(legacy93, a, 8);
+    CHECK(n == 6 && a[0] == 0x1346 && a[1] == 0x1349);
+    uint8_t v[6] = {0x01, 0, 0, 0x04, 0x01, 0};          // 57 current, 23 memorized, 11 current
+    Dtc d[8];
+    int nd = ssm1::decodeDtcs(legacy93, a, v, n, d, 8);
+    CHECK(nd == 3);
+    CHECK(!strcmp(d[0].code, "SU57") && d[0].kind == DTC_SSM_CURRENT);
+    CHECK(!strcmp(d[1].code, "SU23") && d[1].kind == DTC_SSM_MEMORIZED);
+    CHECK(!strcmp(d[2].code, "SU11") && d[2].kind == DTC_SSM_CURRENT);
+    const uint8_t legacy93A[3] = {0x73, 0x34, 0xA2};          // A-variant: bit 1 of 0x1346 unused
+    nd = ssm1::decodeDtcs(legacy93A, a, v, n, d, 8);
+    CHECK(nd == 2);
+}
+
+static uint16_t sw16(uint16_t v) { return (uint16_t)((v >> 8) | (v << 8)); }
+static void testScale43() {
+    CHECK(scale43::outSize(320) == 427 && scale43::outSize(3) == 4 && scale43::outSize(240) == 320);
+    // flat colour stays exactly that colour everywhere
+    const int W = 320, R = 24;
+    std::vector<uint16_t> src(W * (R + 1), sw16(0xF800)), out(427 * 32, 0), line(2 * 427);
+    scale43::strip(src.data(), W, R, out.data(), line.data());
+    bool flat = true; for (uint16_t v : out) flat &= v == sw16(0xF800);
+    CHECK(flat);
+    // a black/white vertical edge: exact pixels at 3->4 anchor points, blend in between
+    std::vector<uint16_t> e(W * (R + 1));
+    for (int y = 0; y <= R; ++y) for (int x = 0; x < W; ++x) e[y * W + x] = sw16(x < 1 ? 0x0000 : 0xFFFF);
+    scale43::strip(e.data(), W, R, out.data(), line.data());
+    CHECK(out[0] == 0x0000);                                   // out col 0 = src col 0
+    CHECK(sw16(out[1]) != 0x0000 && sw16(out[1]) != 0xFFFF);   // out col 1 = 0.25 src0 + 0.75 src1
+    CHECK(out[4] == sw16(0xFFFF));                             // out col 4 = src col 3
+    CHECK(out[426] == sw16(0xFFFF));                           // right edge clamps, no overrun
+    // horizontal edge across the strip join: last out row blends with the extra row
+    std::vector<uint16_t> h(W * (R + 1), sw16(0x0000));
+    for (int x = 0; x < W; ++x) h[R * W + x] = sw16(0xFFFF);  // the next strip's first row is white
+    scale43::strip(h.data(), W, R, out.data(), line.data());
+    CHECK(out[0] == 0x0000 && out[30 * 427] == 0x0000);
+    uint16_t last = sw16(out[31 * 427]);
+    CHECK(last != 0x0000 && last != 0xFFFF);                   // 0.75 row 23 + 0.25 row 24
+    // touch mapping back to the UI
+    CHECK(scale43::toUi(26, 26, 320) == 0 && scale43::toUi(452, 26, 320) == 319);
+    CHECK(scale43::toUi(0, 26, 320) == 0 && scale43::toUi(479, 26, 320) == 319);
+    CHECK(scale43::toUi(160, 0, 240) == 120);
+}
+
 int main() {
     testSingle(); testSearchingAndTwoEcus(); testMultiFrameMultiPid(); testStatuses();
     testSupported(); testDtcs(); testMisc(); testPidDecode(); testSimRoundTrip(); testPerf();
     testInterleavedEcus(); testStrayContinuation(); testProtocolWithEcho(); testPerfGaps(); testSimShortCommand();
-    testNmea(); testSsm2(); testSsm1();
+    testNmea(); testSsm2(); testSsm1(); testSsm2Extras(); testSsm1Builtin(); testScale43();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

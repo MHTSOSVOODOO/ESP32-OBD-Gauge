@@ -1,0 +1,29 @@
+{
+  "name": "OBD Gauge (4.0in ESP32-32E board)",
+  "version": "1.0.0",
+  "new_install_prompt_erase": true,
+  "new_install_improv_wait_time": 0,
+  "builds": [
+    {
+      "chipFamily": "ESP32",
+      "parts": [
+        {
+          "path": "firmware/esp32-4in/bootloader.bin",
+          "offset": 4096
+        },
+        {
+          "path": "firmware/esp32-4in/partitions.bin",
+          "offset": 32768
+        },
+        {
+          "path": "firmware/esp32-4in/boot_app0.bin",
+          "offset": 57344
+        },
+        {
+          "path": "firmware/esp32-4in/firmware.bin",
+          "offset": 65536
+        }
+      ]
+    }
+  ]
+}
