@@ -174,7 +174,7 @@ implemented yet (the Codes page says so).
 ### From the browser (easiest)
 
 Open the [web flasher](https://mhtsosvoodoo.github.io/ESP32-OBD-Gauge/), plug the board in, click **Flash**,
-pick the serial port. The right image for ESP32 or ESP32-S3 is picked automatically. If no port shows up,
+pick the serial port. The right image for ESP32, ESP32-S3 or ESP32-C5 is picked automatically. If no port shows up,
 install the USB driver for your board's USB chip (CP210x or CH340/CH343).
 
 ### Arduino IDE
@@ -261,7 +261,7 @@ g++ -std=c++17 -Ifirmware/OBDGauge -o test_parse tests/test_parse.cpp \
 sh tests/run_ssm_sim.sh     # SSM1/SSM2 link code against simulated Subaru ECUs
 ```
 
-GitHub Actions runs the host tests, builds both firmware images and publishes the web flasher on every push
+GitHub Actions runs the host tests, builds all three firmware images (ESP32, ESP32-S3, ESP32-C5) and publishes the web flasher on every push
 to `main`. Tag `vX.Y.Z` to also attach the binaries to a release.
 
 ## Safety

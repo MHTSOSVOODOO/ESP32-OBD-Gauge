@@ -103,7 +103,8 @@ uint64_t GpsClock::update(uint32_t utcMs) {
     if (!_have) { _have = true; _last = utcMs; _acc = utcMs; return _acc; }
     int64_t d = (int64_t)utcMs - (int64_t)_last;
     if (d < -43200000LL) d += 86400000LL;          // passed midnight
-    if (d < 0) d = 0;                               // repeated / out-of-order sentence
+    if (d < 0) return _acc;                         // repeated / out-of-order sentence:
+                                                    // keep _last, or the next step counts twice
     _acc += (uint64_t)d;
     _last = utcMs;
     return _acc;

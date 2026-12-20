@@ -378,6 +378,9 @@ void uiUnitsChanged() {
 // re-run from Settings, or by holding BOOT on the Settings page.
 void uiCalibrateTouch() {
     if (!gLcd || !gLcd->touch()) return;
+    // Started by holding BOOT: wait for it to be let go, or the first
+    // corner would read the still-held button as "skip".
+    for (uint32_t t0 = millis(); buttonDown() && millis() - t0 < 10000; ) delay(10);
     const uint8_t rot = gLcd->getRotation();
     gLcd->setRotation(0);                        // touch/panel offsets are 0 in Display.h
     const int W = gLcd->width(), H = gLcd->height();

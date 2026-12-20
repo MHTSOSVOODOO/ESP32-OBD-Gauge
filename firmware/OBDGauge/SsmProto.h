@@ -73,8 +73,10 @@ int parseMap(const char* s, MapEntry* out, int cap);
 // the frame before it (frames may be misaligned at the start). True if found.
 bool findFrame(const uint8_t* buf, size_t n, uint16_t addr, uint8_t& data);
 
-// 3-byte ROM ID repeated in the buffer (seen at least twice). True if found.
-bool findRomId(const uint8_t* buf, size_t n, uint8_t id[3]);
+// 3-byte ROM ID repeated in the buffer (seen at least twice), newest first.
+// probeAddr = the address the ECU was streaming before the ID request: its
+// <data hi lo> frames repeat too and must not be taken for an ID.
+bool findRomId(const uint8_t* buf, size_t n, uint8_t id[3], uint16_t probeAddr);
 
 inline void readCmd(uint16_t addr, uint8_t out[4]) { out[0] = 0x78; out[1] = addr >> 8; out[2] = addr & 0xFF; out[3] = 0; }
 static const uint8_t STOP[4]  = {0x12, 0x00, 0x00, 0x00};

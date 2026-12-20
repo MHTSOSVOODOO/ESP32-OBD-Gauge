@@ -59,7 +59,7 @@ public:
             auto cfg = _light.config();
             cfg.pin_bl      = PIN_LCD_BL;
             cfg.freq        = LCD_BL_FREQ;
-            cfg.pwm_channel = 7;
+            cfg.pwm_channel = 0;      // the ESP32-C5 has only 6 LEDC channels
             cfg.invert      = false;
             _light.config(cfg);
             panel->setLight(&_light);

@@ -47,14 +47,15 @@ struct Button {
     bool     down;               // debounced state
     uint32_t since;              // when it went down
     bool     longSent;
+    uint32_t upSince;            // when it last read released while down (0 = not)
     volatile bool fell;          // a press edge seen by the interrupt
     volatile uint32_t fellAt;
 };
 
 Button s_btn[3] = {
-    {PIN_ENC_SW,   KEY_SELECT, KEY_SELECT_LONG, false, 0, false, false, 0},
+    {PIN_ENC_SW,   KEY_SELECT, KEY_SELECT_LONG, false, 0, false, 0, false, 0},
     {PIN_BTN_BACK, KEY_BACK,   KEY_BACK_LONG,   false, 0, false, false, 0},
-    {PIN_BTN_ACT,  KEY_ACTION, KEY_ACTION_LONG, false, 0, false, false, 0},
+    {PIN_BTN_ACT,  KEY_ACTION, KEY_ACTION_LONG, false, 0, false, 0, false, 0},
 };
 
 void ARDUINO_ISR_ATTR buttonIsr(void* arg) {
@@ -105,9 +106,16 @@ Key inputPoll() {
             }
         } else {
             if (level) {
+                b.upSince = 0;
                 if (!b.longSent && now - b.since >= BUTTON_LONG_MS) { b.longSent = true; push(b.longKey); }
-            } else if (now - b.since >= DEBOUNCE_MS) {
+            } else if (!b.upSince) {
+                b.upSince = now ? now : 1;                // released: wait for it to stay released
+            } else if (now - b.upSince >= DEBOUNCE_MS && now - b.since >= DEBOUNCE_MS) {
                 b.down = false;
+                b.upSince = 0;
+                // Contact bounce on release must not count as a new press:
+                // the interrupt ignores edges for 30 ms after fellAt.
+                b.fellAt = now;
                 b.fell = false;
                 if (!b.longSent) push(b.shortKey);
             }
