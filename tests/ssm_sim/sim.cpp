@@ -45,6 +45,7 @@ struct Ssm2Ecu : SimEcu {
 struct Ssm1Ecu : SimEcu {
     std::map<uint16_t, uint8_t> mem; std::vector<uint8_t> cmd; bool streaming = false, romMode = false, romSupported = true;
     uint16_t addr = 0; uint64_t start = 0, lastByte = 0; uint64_t emitted = 0;
+    uint8_t rom[3] = {0x72, 0x25, 0x10};
     Ssm1Ecu() { mem[0x1338] = 0x2C; mem[0x1336] = 0x19; mem[0x1337] = 0x87; mem[0x8000] = 0x12; }
     void onByte(uint8_t b) override {
         if (Serial2.baud != 1953 || Serial2.cfg != SERIAL_8E1) return;
@@ -59,7 +60,7 @@ struct Ssm1Ecu : SimEcu {
         if (!streaming) return;
         while (g_us >= start && (g_us - start) / 5632 >= emitted) {
             uint8_t frame[3];
-            if (romMode) { frame[0] = 0x72; frame[1] = 0x25; frame[2] = 0x10; }
+            if (romMode) { frame[0] = rom[0]; frame[1] = rom[1]; frame[2] = rom[2]; }
             else { frame[0] = addr >> 8; frame[1] = addr & 0xFF; frame[2] = mem[addr]; }
             Serial2.rx.push_back(frame[emitted % 3]); ++emitted;
         }
@@ -137,10 +138,32 @@ int main() {
       while (g_us < end) { ChannelMask a; ssmPoll(info.supported, &a); if (gLive.n[CH_RPM]) { uint32_t age = millis() - gLive.t[CH_RPM]; if (last && age > worst) worst = age; last = 1; } }
       printf("SSM1 9-entry map: worst rpm age %u ms\n", worst); CHECK(worst < 400);
       ssmClose(); }
+    // ── SSM1 1993 Legacy turbo: built-in map and trouble codes ──
+    { Ssm1Ecu ecu; ecu.rom[0] = 0x73; ecu.rom[1] = 0x34; ecu.rom[2] = 0x25; Serial2.ecu = &ecu; memset(&gLive, 0, sizeof gLive);
+      ecu.mem[0x1338] = 0x20; ecu.mem[0x1337] = 0x87; ecu.mem[0x1328] = 0x78;
+      ecu.mem[0x1348] = 0x01; ecu.mem[0x134A] = 0x04;              // code 11 current, 23 memorized
+      bool ok = ssmConnect(SSMSEL_1, "", info, err, sizeof err);
+      CHECK(ok && !strcmp(info.romId, "ROM 733425") && !strcmp(info.mapName, "92-93 Legacy turbo") && err[0] == 0);
+      CHECK(info.supported & chBit(CH_KNOCK));
+      ChannelMask a;
+      for (int i = 0; i < 40; ++i) ssmPoll(chBit(CH_RPM) | chBit(CH_COOLANT) | chBit(CH_KNOCK), &a);
+      CHECK(fabs(gLive.v[CH_RPM] - 800) < 0.01 && fabs(gLive.v[CH_COOLANT] - 85) < 0.01 && fabs(gLive.v[CH_KNOCK] + 2) < 0.01);
+      Dtc d[8];
+      int n = ssmReadDtcs(d, 8);
+      printf("SSM1 93 Legacy codes: %d", n); for (int i = 0; i < n; ++i) printf(" %s", d[i].code); printf("\n");
+      CHECK(n == 2 && !strcmp(d[0].code, "SU23") && !strcmp(d[1].code, "SU11"));
+      CHECK(!ssmClearMemory());                       // SSM2 only
+      ssmClose(); }
+    // ── user map beats the built-in; unknown ECU without codes ──
+    { Ssm1Ecu ecu; ecu.rom[0] = 0xA3; ecu.rom[1] = 0x01; ecu.rom[2] = 0x13; Serial2.ecu = &ecu;
+      CHECK(ssmConnect(SSMSEL_1, "", info, err, sizeof err) && !strcmp(info.mapName, "97-99 2.0 turbo"));
+      Dtc d[4]; CHECK(ssmReadDtcs(d, 4) == -2); ssmClose();
+      CHECK(ssmConnect(SSMSEL_1, "rpm:1338:25", info, err, sizeof err) && info.mapName[0] == 0 && info.supported == chBit(CH_RPM));
+      ssmClose(); }
     // ── SSM1 forced, no ROM ID support, empty map ──
     { Ssm1Ecu ecu; ecu.romSupported = false; Serial2.ecu = &ecu;
       bool ok = ssmConnect(SSMSEL_1, "", info, err, sizeof err);
-      CHECK(ok && !strcmp(info.romId, "ROM ID ?")); CHECK(!strcmp(err, "SSM1 found: set ssm1_map")); CHECK(info.supported == 0);
+      CHECK(ok && !strcmp(info.romId, "ROM ID ?")); CHECK(!strcmp(err, "Unknown SSM1 ECU: set ssm1_map")); CHECK(info.supported == 0);
       ssmClose(); }
     // ── nothing connected ──
     { Serial2.ecu = nullptr; uint64_t t0 = g_us; bool ok = ssmConnect(SSMSEL_AUTO, "", info, err, sizeof err);

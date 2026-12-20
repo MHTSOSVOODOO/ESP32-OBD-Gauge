@@ -543,9 +543,9 @@ void doDtcRead() {
 #if HAS_SSM
     if (s_ssmMode) {
         if (st != OBD_RUNNING) strlcpy(rep.message, "No connection to the ECU", sizeof rep.message);
-        else if (!ssmIsSsm2()) strlcpy(rep.message, "Codes need SSM2 (K-line)", sizeof rep.message);
         else {
             int n = ssmReadDtcs(rep.codes, MAX_DTCS);
+            if (n == -2) { strlcpy(rep.message, "Code bytes unknown for this ECU", sizeof rep.message); finishDtc(rep); return; }
             rep.ok = n >= 0;
             if (n > 0) rep.count = n;
             if (!rep.ok) strlcpy(rep.message, "Could not read codes", sizeof rep.message);
@@ -585,10 +585,12 @@ void doDtcRead() {
 void doDtcClear() {
 #if HAS_SSM
     if (s_ssmMode) {
-        bool ok = curState() == OBD_RUNNING && ssmIsSsm2() && ssmClearMemory();
+        const bool ssm2 = ssmIsSsm2();
+        bool ok = curState() == OBD_RUNNING && ssm2 && ssmClearMemory();
         doDtcRead();
         Lock l;
-        if (!ok) strlcpy(s_dtc.message, "Clear failed (SSM2 only)", sizeof s_dtc.message);
+        if (!ssm2) strlcpy(s_dtc.message, "SSM1: clear by battery disconnect", sizeof s_dtc.message);
+        else if (!ok) strlcpy(s_dtc.message, "Clear failed", sizeof s_dtc.message);
         else strlcpy(s_dtc.message, "Cleared: ignition off 10 s", sizeof s_dtc.message);
         return;
     }
@@ -701,6 +703,7 @@ void runSsm() {
                 Lock l;
                 strlcpy(s_status.elm, info.romId, sizeof s_status.elm);
                 strlcpy(s_status.protocol, info.ssm2 ? "SSM2 4800" : "SSM1 1953", sizeof s_status.protocol);
+                if (info.mapName[0]) snprintf(s_status.detail, sizeof s_status.detail, "SSM1 map: %s", info.mapName);
                 if (err[0]) strlcpy(s_status.error, err, sizeof s_status.error);
             } else {
                 s_supportedKnown = false;

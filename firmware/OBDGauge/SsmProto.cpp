@@ -359,6 +359,118 @@ bool findFrame(const uint8_t* buf, size_t n, uint16_t addr, uint8_t& data) {
     return false;
 }
 
+// ── Built-in maps ─────────────────────────────────────────────────────────
+// Only ECU families where both the addresses and the scaling come from a
+// published source; everything else needs ssm1_map.
+namespace {
+const float K_255 = 100.0f / 255.0f, K_256 = 100.0f / 256.0f;
+
+// 1992-93 Legacy 2.0 turbo, ROM IDs 72 34 xx / 73 34 xx. Addresses and
+// scaling as documented in the FreeSSM SSM1 engine definitions.
+const MapEntry kLegacyTurbo93[] = {
+    {CH_RPM,      0x1338, 25.0f, 0},
+    {CH_SPEED,    0x1336, 2.0f, 0},
+    {CH_COOLANT,  0x1337, 1.0f, -50.0f},
+    {CH_BATTERY,  0x1335, 0.08f, 0},
+    {CH_MAF_VOLT, 0x1307, 0.02f, 0},
+    {CH_TPS_VOLT, 0x1329, 0.02f, 0},
+    {CH_IPW,      0x1306, 0.256f, 0},
+    {CH_ISC,      0x1314, K_255, 0},
+    {CH_O2_FRONT, 0x1310, 0.02f, 0},
+    {CH_KNOCK,    0x1328, 0.25f, -32.0f},     // (x - 128) / 4
+    {CH_WGDC,     0x131E, K_255, 0},
+    {CH_STFT1,    0x133E, 100.0f / 128, -100.0f},   // O2 (alpha) correction
+};
+
+// 1995 JDM WRX STi version 2, ROM ID 74 40 14. Addresses from the community
+// SelectMonitor.ini; they are the same as the 1993 family above for these
+// values, so its scaling is used.
+const MapEntry kSti95[] = {
+    {CH_RPM,      0x1338, 25.0f, 0},
+    {CH_SPEED,    0x1336, 2.0f, 0},
+    {CH_COOLANT,  0x1337, 1.0f, -50.0f},
+    {CH_BATTERY,  0x1335, 0.08f, 0},
+    {CH_TPS_VOLT, 0x1329, 0.02f, 0},
+    {CH_IPW,      0x1306, 0.256f, 0},
+};
+
+// 1997-99 2.0 turbo (A3 01 xx: EDM Impreza/Legacy GT, 1999 EDM Forester;
+// a 1997 JDM WRX STi reported the same family). Addresses from the
+// community SelectMonitor.ini, scaling as used by the P1kachu ssm1-gc8 logger.
+const MapEntry kA301[] = {
+    {CH_RPM,      0x0009, 25.0f, 0},
+    {CH_SPEED,    0x0008, 2.0f, 0},
+    {CH_COOLANT,  0x000A, 1.0f, -50.0f},
+    {CH_BATTERY,  0x0007, 0.08f, 0},
+    {CH_THROTTLE, 0x000F, K_256, 0},
+    {CH_WGDC,     0x0022, K_256, 0},
+};
+
+bool isLegacyTurbo93(const uint8_t id[3]) { return (id[0] == 0x72 || id[0] == 0x73) && id[1] == 0x34; }
+
+struct DtcRow { uint16_t cur, mem; uint8_t code[8]; };   // code number per bit (1..8), 0 = none
+// 0x135x: 1993 Legacy turbo codes (FreeSSM). Variant A0-AF differs a little.
+const DtcRow kDtc93[] = {
+    {0x1346, 0x1349, {57, 42, 43, 44, 45, 49, 51, 52}},
+    {0x1347, 0x134A, {21, 22, 23, 24, 31, 32, 33, 0}},
+    {0x1348, 0x134B, {11, 12, 13, 14, 15, 16, 17, 0}},
+};
+const DtcRow kDtc93A[] = {
+    {0x1346, 0x1349, {0, 42, 0, 44, 45, 49, 51, 52}},
+    {0x1347, 0x134A, {21, 22, 23, 24, 31, 32, 33, 35}},
+    {0x1348, 0x134B, {11, 12, 13, 14, 15, 16, 17, 0}},
+};
+const DtcRow* dtcTable(const uint8_t id[3], int& n) {
+    n = 3;
+    if (!isLegacyTurbo93(id)) { n = 0; return nullptr; }
+    if ((id[2] & 0xF0) == 0x20) return kDtc93;
+    if ((id[2] & 0xF0) == 0xA0) return kDtc93A;
+    n = 0;
+    return nullptr;
+}
+} // namespace
+
+int builtinMap(const uint8_t id[3], MapEntry* out, int cap, const char** name) {
+    const MapEntry* m = nullptr;
+    int n = 0;
+    const char* nm = "";
+    if (isLegacyTurbo93(id)) { m = kLegacyTurbo93; n = sizeof kLegacyTurbo93 / sizeof *m; nm = "92-93 Legacy turbo"; }
+    else if (id[0] == 0x74 && id[1] == 0x40 && id[2] == 0x14) { m = kSti95; n = sizeof kSti95 / sizeof *m; nm = "95 WRX STi"; }
+    else if (id[0] == 0xA3 && id[1] == 0x01) { m = kA301; n = sizeof kA301 / sizeof *m; nm = "97-99 2.0 turbo"; }
+    if (n > cap) n = cap;
+    for (int i = 0; i < n; ++i) out[i] = m[i];
+    if (name) *name = nm;
+    return n;
+}
+
+int dtcAddresses(const uint8_t id[3], uint16_t* out, int cap) {
+    int n;
+    const DtcRow* t = dtcTable(id, n);
+    int k = 0;
+    for (int i = 0; i < n && k + 2 <= cap; ++i) { out[k++] = t[i].cur; out[k++] = t[i].mem; }
+    return k;
+}
+
+int decodeDtcs(const uint8_t id[3], const uint16_t* addrs, const uint8_t* vals, int n, Dtc* out, int cap) {
+    int rows;
+    const DtcRow* t = dtcTable(id, rows);
+    int count = 0;
+    for (int i = 0; i < n && count < cap; ++i) {
+        for (int r = 0; r < rows; ++r) {
+            bool cur = t[r].cur == addrs[i], mem = t[r].mem == addrs[i];
+            if (!cur && !mem) continue;
+            for (int bit = 0; bit < 8 && count < cap; ++bit) {
+                if (!(vals[i] & (1u << bit)) || !t[r].code[bit]) continue;
+                Dtc d{};
+                snprintf(d.code, sizeof d.code, "SU%u", t[r].code[bit]);
+                d.kind = cur ? DTC_SSM_CURRENT : DTC_SSM_MEMORIZED;
+                out[count++] = d;
+            }
+        }
+    }
+    return count;
+}
+
 bool findRomId(const uint8_t* buf, size_t n, uint8_t id[3], uint16_t probeAddr) {
     if (n < 6) return false;
     const uint8_t phi = probeAddr >> 8, plo = probeAddr & 0xFF;
