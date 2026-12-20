@@ -42,7 +42,8 @@ Other bits:
 ## Hardware
 
 - ESP32 DevKit (WROOM-32) **or** ESP32-S3-DevKitC-1, **or** the all-in-one
-  [4.0" ESP32-32E display board](#40-esp32-32e-display-board) (no wiring for the display)
+  [4.0" ESP32-32E display board](#40-esp32-32e-display-board) (no wiring for the display),
+  **or** a [LilyGO T-Display](#lilygo-t-display-test-build) (1.14", test build)
 - For 1990s Subarus: no ELM327 needed, see [Subaru SSM](#subaru-ssm-1990s-subarus-no-elm327)
 - 2.4" or 2.8" 240×320 SPI TFT module with XPT2046 touch (the red "TJCTM24024-SPI"-style boards).
   ILI9341 and ST7789 versions both work — pick yours in **Settings → Panel driver**.
@@ -128,6 +129,39 @@ look swapped, set **Settings → Panel colours → Swap red/blue**.
 The serial socket (IO1 / IO3) is the USB port's UART, so it's left alone: flashing and the console need it.
 The I2C and SPI sockets' power pins aren't documented: measure them before powering a front-end from them.
 Bluetooth Classic ELM327 adapters work, as on any classic ESP32.
+
+### LilyGO T-Display (test build)
+
+The LilyGO TTGO **T-Display** and its clones (TENSTAR and others, with a CH9102F USB chip) have a classic
+ESP32, a 1.14" ST7789 240×135 panel, no touch and two buttons. It runs its own firmware image (web flasher:
+**Flash a T-Display (1.14")**; Arduino IDE: uncomment `#define BOARD_TDISPLAY` at the top of `Config.h`,
+board **ESP32 Dev Module**).
+
+This is a **test build**. The screens are the same as on the 320×240 builds, shrunk 9/16 to 180×135 with area
+averaging (so thin lines and small text stay readable) and centred, with a black bar left and right. Big
+values are easy to read; labels and the settings list are small, so keep the gauge close or use the web page
+for setup.
+
+The two buttons drive everything, as the encoder does on the C5 build:
+
+| Button | Press | Hold |
+|---|---|---|
+| **NEXT** (GPIO 35) | next page / next item / + | previous page / previous item / − (repeats while held) |
+| **SEL** (BOOT, GPIO 0) | select / open / edit | back (closes a dialog, or goes to the Dash) |
+| **Both together** | action: clear codes (twice), reset a tile's min/max | |
+
+On the Dash and Grid, SEL picks a tile, NEXT moves between tiles, SEL again edits it (NEXT / hold NEXT
+change its channel), hold SEL to leave. The colours default to inverted, as this panel needs; if they look
+wrong, change **Settings → Invert colours**, or **Panel colours → Swap red/blue**.
+
+| What | GPIO | Where |
+|---|---|---|
+| Subaru SSM2 TX / RX | 22 / 21 | header pins → L9637D front-end |
+| Subaru SSM1 TX / RX | 17 / 13 | header pins → TTL front-end |
+| On board | 18, 19, 5, 16, 23, 4 / 35, 0 | display / buttons |
+
+Bluetooth Classic ELM327 adapters work, as on any classic ESP32. Clearing the Perf page's best times needs
+the web page (the C5's "hold SELECT" is "back" here).
 
 ### Subaru SSM (1990s Subarus, no ELM327)
 
@@ -253,7 +287,8 @@ arduino-cli upload  --fqbn esp32:esp32:esp32:PartitionScheme=huge_app -p COM5 fi
 Use `esp32:esp32:esp32s3:PartitionScheme=huge_app` for the S3, or `esp32:esp32:esp32c5:PartitionScheme=huge_app`
 for the C5 Wardriver (board "ESP32C5 Dev Module" in the IDE). For the 4.0" ESP32-32E board add
 `--build-property "compiler.cpp.extra_flags=-DBOARD_E32R40T" --build-property "compiler.c.extra_flags=-DBOARD_E32R40T"`
-to the ESP32 command (or uncomment the define in `Config.h`).
+to the ESP32 command (or uncomment the define in `Config.h`); for the T-Display use `-DBOARD_TDISPLAY`
+the same way.
 
 ## First run
 
@@ -304,8 +339,9 @@ firmware/OBDGauge/   Arduino sketch
   SsmProto.*         Subaru SSM1/SSM2 packets, capability bits, codes, switches  [pure C++]
   SsmDtcTable.h      SSM2 trouble-code bit table (address/bit -> code, generated)
   Scale43.*          4/3 strip enlarger for the 480x320 board                    [pure C++]
+  Shrink916.*        9/16 area-averaging strip shrinker for the T-Display        [pure C++]
   Ssm.*              Subaru SSM link on UART2 (no ELM327)
-  Gps.*, Input.*     GPS speed task, rotary encoder + buttons (ESP32-C5 build)
+  Gps.*, Input.*     GPS speed task; rotary encoder + buttons (C5), two buttons (T-Display)
   Transport.*        Wi-Fi TCP / Bluetooth SPP / Demo links
   Ui*, Pages.cpp, PageSettings.cpp   strip renderer, input, pages
   WebUi.*, Console.*, Settings.*, Net.*, LiveData.*
@@ -317,11 +353,11 @@ Host tests (any Linux/macOS/WSL box with g++):
 
 ```bash
 g++ -std=c++17 -Ifirmware/OBDGauge -o test_parse tests/test_parse.cpp \
-  firmware/OBDGauge/{ElmParse,Pids,ElmSim,Perf,Nmea,SsmProto,Scale43}.cpp && ./test_parse
+  firmware/OBDGauge/{ElmParse,Pids,ElmSim,Perf,Nmea,SsmProto,Scale43,Shrink916}.cpp && ./test_parse
 sh tests/run_ssm_sim.sh     # SSM1/SSM2 link code against simulated Subaru ECUs
 ```
 
-GitHub Actions runs the host tests, builds all four firmware images (ESP32, ESP32-S3, ESP32-C5, 4.0" ESP32-32E board) and publishes the web flasher on every push
+GitHub Actions runs the host tests, builds all five firmware images (ESP32, ESP32-S3, ESP32-C5, 4.0" ESP32-32E board, T-Display) and publishes the web flasher on every push
 to `main`. Tag `vX.Y.Z` to also attach the binaries to a release.
 
 ## Safety

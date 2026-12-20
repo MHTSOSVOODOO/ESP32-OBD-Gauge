@@ -27,7 +27,7 @@ jobs:
           g++ -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined \
             -Ifirmware/OBDGauge -o test_parse tests/test_parse.cpp \
             firmware/OBDGauge/ElmParse.cpp firmware/OBDGauge/Pids.cpp firmware/OBDGauge/ElmSim.cpp firmware/OBDGauge/Perf.cpp \
-            firmware/OBDGauge/Nmea.cpp firmware/OBDGauge/SsmProto.cpp firmware/OBDGauge/Scale43.cpp
+            firmware/OBDGauge/Nmea.cpp firmware/OBDGauge/SsmProto.cpp firmware/OBDGauge/Scale43.cpp firmware/OBDGauge/Shrink916.cpp
           ./test_parse
       - name: Subaru SSM link simulation
         run: sh tests/run_ssm_sim.sh
@@ -49,6 +49,10 @@ jobs:
             fqbn: esp32:esp32:esp32:PartitionScheme=huge_app
             defines: -DBOARD_E32R40T
             expect: ESP32 4.0in
+          - name: esp32-tdisplay     # LilyGO T-Display 1.14" (same chip, own pins, two buttons)
+            fqbn: esp32:esp32:esp32:PartitionScheme=huge_app
+            defines: -DBOARD_TDISPLAY
+            expect: T-Display
     steps:
       - uses: actions/checkout@v4
 
@@ -124,6 +128,7 @@ jobs:
           VERSION=$(grep -oP '#define FW_VERSION\s+"\K[^"]+' firmware/OBDGauge/Config.h)
           sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$VERSION\"/" docs/manifest.json
           sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$VERSION\"/" docs/manifest-esp32-4in.json
+          sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$VERSION\"/" docs/manifest-esp32-tdisplay.json
           sed -i "s/__VERSION__/$VERSION/g; s/__BUILD__/${GITHUB_SHA::7}/g" docs/index.html
           rm -f docs/firmware/*-full.bin
           ls -laR docs

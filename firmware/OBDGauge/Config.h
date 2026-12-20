@@ -9,11 +9,14 @@
  *   ESP32-C5 (the ESP32-C5 Wardriver prototype)      -> Wi-Fi, rotary encoder + 3 buttons,
  *                                                       u-blox GPS for speed
  *
- * One board is picked by a define instead, because it has the same chip as the
- * ESP32 DevKit (the CI builds it with -DBOARD_E32R40T):
+ * Two boards are picked by a define instead, because they have the same chip as
+ * the ESP32 DevKit (the CI builds them with -DBOARD_E32R40T / -DBOARD_TDISPLAY):
  *   BOARD_E32R40T  4.0" ESP32-32E display board (LCDwiki E32R40T/E32N40T,
  *                  sold by diymore and others): ST7796S 480x320 + XPT2046
  *                  touch, speaker amp, RGB LED. The 320x240 UI is scaled 4/3.
+ *   BOARD_TDISPLAY LilyGO TTGO T-Display and its clones (TENSTAR etc.):
+ *                  1.14" ST7789 240x135, no touch, two buttons (GPIO35 and
+ *                  BOOT/GPIO0) that drive the menus. The UI is shrunk 9/16.
  *
  * Display: 2.4" / 2.8" 240x320 SPI TFT (ILI9341 or ST7789, chosen at runtime
  * in Settings). ESP32/S3 use the XPT2046 touch controller on the same SPI bus.
@@ -25,13 +28,18 @@
 #include "sdkconfig.h"
 #include "soc/soc_caps.h"
 
-// Building the 4.0" ESP32-32E board in the Arduino IDE? Uncomment:
+// Building the 4.0" ESP32-32E board or the T-Display in the Arduino IDE?
+// Uncomment one:
 // #define BOARD_E32R40T
+// #define BOARD_TDISPLAY
 
 #define FW_NAME     "OBD Gauge"
 #define FW_VERSION  "1.0.0"
 
 // ── Board profiles ────────────────────────────────────────────────────────
+#if defined(BOARD_E32R40T) && defined(BOARD_TDISPLAY)
+  #error "Define only one of BOARD_E32R40T / BOARD_TDISPLAY"
+#endif
 #if defined(BOARD_E32R40T)
   #if !defined(CONFIG_IDF_TARGET_ESP32)
     #error "BOARD_E32R40T is an ESP32 (ESP32-32E) board: build for ESP32"
@@ -66,6 +74,40 @@
   #define DISP_SCALE43     1     // 320x240 UI drawn at 4/3 into 427x320, centred
   #define PANEL_W        480     // landscape size of the physical panel
   #define PANEL_H        320
+#elif defined(BOARD_TDISPLAY)
+  #if !defined(CONFIG_IDF_TARGET_ESP32)
+    #error "BOARD_TDISPLAY is an ESP32 (ESP32-D0WD) board: build for ESP32"
+  #endif
+  // LilyGO TTGO T-Display (and clones such as TENSTAR's, CH9102F USB).
+  // Pins as in TFT_eSPI's Setup25_TTGO_T_Display.
+  #define BOARD_NAME      "T-Display"
+  #define LCD_SPI_HOST    SPI3_HOST  // VSPI, routed through the GPIO matrix
+  #define PIN_LCD_SCLK    18
+  #define PIN_LCD_MOSI    19
+  #define PIN_LCD_MISO    -1     // write-only panel
+  #define PIN_LCD_CS       5
+  #define PIN_LCD_DC      16
+  #define PIN_LCD_RST     23
+  #define PIN_LCD_BL       4
+  #define PIN_TOUCH_CS    -1     // no touch
+  #define PIN_TOUCH_IRQ   -1
+  #define PIN_SD_CS       -1
+  #define PIN_BUTTON      -1     // both buttons go through Input (keys)
+  #define PIN_BUZZER      -1
+  #define PIN_BTN_NEXT    35     // right-hand button: NEXT (hold = PREVIOUS)
+  #define PIN_BTN_SEL      0     // BOOT button: SELECT (hold = BACK)
+  // Subaru SSM on header pins (UART2 via the GPIO matrix)
+  #define PIN_SSM2_TX     22     // -> L9637D TX (pin 4)
+  #define PIN_SSM2_RX     21     // <- Schottky + pull-up <- L9637D RX (pin 1)
+  #define PIN_SSM1_TX     17     // -> 74AHCT1G125 -> ECU SSM1 RX (5 V)
+  #define PIN_SSM1_RX     13     // <- Schottky + pull-up <- ECU SSM1 TX
+  #define LCD_PANEL_ST7789 1     // fixed panel; the "panel" setting picks RGB/BGR order
+  #define LCD_OFFSET_X    52     // the 135x240 glass sits in the middle of
+  #define LCD_OFFSET_Y    40     // the ST7789's 240x320 memory
+  #define LCD_INVERT_DEFAULT 1   // this panel needs colour inversion
+  #define DISP_SHRINK916   1     // 320x240 UI shrunk 9/16 into 180x135, centred
+  #define PANEL_W        240
+  #define PANEL_H        135
 #elif defined(CONFIG_IDF_TARGET_ESP32)
   // ESP32-DevKitC (WROOM-32). Display on VSPI's IOMUX pins (fastest path).
   #define BOARD_NAME      "ESP32"
@@ -158,6 +200,12 @@
 #else
   #define HAS_ENCODER 0
 #endif
+#ifdef PIN_BTN_NEXT
+  #define HAS_BUTTONS2 1          // two-button menu navigation (T-Display)
+#else
+  #define HAS_BUTTONS2 0
+#endif
+#define HAS_KEYS (HAS_ENCODER || HAS_BUTTONS2)   // pages are driven by keys, not touch
 
 #ifdef PIN_SSM2_TX
   #define HAS_SSM 1               // Subaru Select Monitor (SSM1 + SSM2) link
@@ -175,6 +223,24 @@
 #ifndef DISP_SCALE43
   #define DISP_SCALE43 0
 #endif
+#ifndef DISP_SHRINK916
+  #define DISP_SHRINK916 0
+#endif
+#define DISP_SCALED (DISP_SCALE43 || DISP_SHRINK916)
+#ifndef LCD_PANEL_ST7796
+  #define LCD_PANEL_ST7796 0
+#endif
+#ifndef LCD_PANEL_ST7789
+  #define LCD_PANEL_ST7789 0
+#endif
+#define LCD_PANEL_FIXED (LCD_PANEL_ST7796 || LCD_PANEL_ST7789)
+#ifndef LCD_OFFSET_X
+  #define LCD_OFFSET_X 0
+  #define LCD_OFFSET_Y 0
+#endif
+#ifndef LCD_INVERT_DEFAULT
+  #define LCD_INVERT_DEFAULT 0
+#endif
 #ifndef PANEL_W
   #define PANEL_W 320
   #define PANEL_H 240
@@ -187,6 +253,12 @@
   #define STRIP_H     24      // UI rows per strip (multiple of 3; becomes 32 panel rows)
   #define OUT_W      427      // ceil(320 * 4 / 3)
   #define OUT_X       ((PANEL_W - OUT_W) / 2)
+  #define OUT_ROWS(n) ((n) * 4 / 3)
+#elif DISP_SHRINK916
+  #define STRIP_H     48      // UI rows per strip (multiple of 16; becomes 27 panel rows)
+  #define OUT_W      180      // 320 * 9 / 16
+  #define OUT_X       ((PANEL_W - OUT_W) / 2)
+  #define OUT_ROWS(n) ((n) * 9 / 16)
 #else
   #define STRIP_H     40      // render strip height (SCR_H must be a multiple)
 #endif

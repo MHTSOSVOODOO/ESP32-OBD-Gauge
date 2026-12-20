@@ -1,8 +1,5 @@
 #include "Settings.h"
 #include "Config.h"
-#ifndef LCD_PANEL_ST7796
-  #define LCD_PANEL_ST7796 0
-#endif
 #include <Preferences.h>
 #include <stddef.h>
 
@@ -36,7 +33,7 @@ void settingsDefaults(Settings& s) {
     s.brightness = 85;
     s.flip = 0;
     s.panel = PANEL_ILI9341;
-    s.invert = 0;
+    s.invert = LCD_INVERT_DEFAULT;
     s.touch = 1;
     s.rpmMax = 8000;
     s.redline = 6500;
@@ -254,7 +251,7 @@ static const Field kFields[] = {
   {"press_unit", "Pressure unit",       "Display", F_ENUM,  OFF(pressUnit),   1,          0,    2,     1, "bar|psi|kPa",                 FX_NONE,    false},
   {"brightness", "Brightness %",        "Display", F_U8,    OFF(brightness),  1,          5,    100,   5, nullptr,                       FX_DISPLAY, false},
   {"flip",       "Rotate 180",          "Display", F_BOOL,  OFF(flip),        1,          0,    1,     1, nullptr,                       FX_DISPLAY, false},
-#if LCD_PANEL_ST7796
+#if LCD_PANEL_FIXED
   {"panel",      "Panel colours",       "Display", F_ENUM,  OFF(panel),       1,          0,    1,     1, "Normal|Swap red/blue",        FX_REBOOT,  false},
 #else
   {"panel",      "Panel driver",        "Display", F_ENUM,  OFF(panel),       1,          0,    1,     1, "ILI9341|ST7789",              FX_REBOOT,  false},
