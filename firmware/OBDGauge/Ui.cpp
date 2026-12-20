@@ -1,4 +1,5 @@
 #include "Ui.h"
+#include "Scale43.h"
 #include "UiCore.h"
 #include "Config.h"
 #include "Settings.h"
@@ -13,6 +14,11 @@ LGFX_Gauge* gLcd = nullptr;
 namespace {
 
 LGFX_Sprite s_strip[2];
+#if DISP_SCALE43
+uint16_t* s_out[2] = {nullptr, nullptr};   // scaled strips going out by DMA
+uint16_t* s_line = nullptr;                // scaler scratch
+bool      s_barsDirty = true;              // repaint the side bars next frame
+#endif
 int      s_nbuf = 0;               // strip buffers we got (2 normally, 1 if RAM is short)
 int      s_stripH = STRIP_H;
 Page*    s_pages[6];
@@ -23,6 +29,9 @@ uint32_t s_now = 0;
 uint32_t s_lastFrame = 0;
 uint32_t s_lastSig = 0;
 bool     s_redraw = true;
+#if DISP_SCALE43
+    s_barsDirty = true;                      // rotation may have changed
+#endif
 bool     s_touchOn = false;        // decided at boot (the setting needs a reboot)
 
 // per-frame snapshot
@@ -49,10 +58,30 @@ uint32_t s_alarmMask = 0;
 uint32_t s_alarmClearSince[3] = {0, 0, 0};
 char     s_alarmText[40] = "";
 
+#ifdef PIN_SPK_EN
+// Speaker amp (4.0" board): a square-wave tone on the DAC pin, amp enabled
+// only while beeping. LEDC channel 2 runs on its own timer (the backlight
+// uses channel 0).
+const uint32_t BEEP_HZ = 2700;
+void buzzOn()  { digitalWrite(PIN_SPK_EN, LOW); ledcWrite(PIN_BUZZER, 128); }
+void buzzOff() { ledcWrite(PIN_BUZZER, 0); digitalWrite(PIN_SPK_EN, HIGH); }
+#else
+void buzzOn()  {
+#if PIN_BUZZER >= 0
+    digitalWrite(PIN_BUZZER, HIGH);
+#endif
+}
+void buzzOff() {
+#if PIN_BUZZER >= 0
+    digitalWrite(PIN_BUZZER, LOW);
+#endif
+}
+#endif
+
 void beep(uint16_t ms) {
 #if PIN_BUZZER >= 0
     if (!gSettings.buzzer) return;
-    digitalWrite(PIN_BUZZER, HIGH);
+    buzzOn();
     s_buzzUntil = millis() + ms;
     if (!s_buzzUntil) s_buzzUntil = 1;
 #endif
@@ -61,7 +90,7 @@ void beep(uint16_t ms) {
 void buzzerTick() {
 #if PIN_BUZZER >= 0
     if (s_buzzUntil && (int32_t)(millis() - s_buzzUntil) >= 0) {
-        digitalWrite(PIN_BUZZER, LOW);
+        buzzOff();
         s_buzzUntil = 0;
     }
 #endif
@@ -192,6 +221,40 @@ void drawConnOverlay(Gc& g, uint8_t style) {
     g.text(l2, x + w / 2, y + 36, F_SMALL, col::DIM, top_center);
 }
 
+#if DISP_SCALE43
+// 4.0" board: draw each 320x24 UI strip (plus one row of the next strip, so
+// the smoothing joins up), enlarge it 4/3 and send the 427x32 result.
+void renderFrame() {
+    Page* p = s_pages[s_page];
+    p->update(s_now);
+    if (s_nbuf == 0) return;
+    LGFX_Sprite& sp = s_strip[0];
+    const int outRows = s_stripH * 4 / 3;
+    gLcd->startWrite();
+    if (s_barsDirty) {
+        gLcd->fillRect(0, 0, OUT_X, PANEL_H, col::BG);
+        gLcd->fillRect(OUT_X + OUT_W, 0, PANEL_W - OUT_X - OUT_W, PANEL_H, col::BG);
+        s_barsDirty = false;
+    }
+    int i = 0;
+    for (int y0 = 0; y0 < SCR_H; y0 += s_stripH, ++i) {
+        Gc g{&sp, y0, s_stripH + 1};
+        sp.fillScreen(col::BG);
+        p->draw(g);
+        drawStatus(g);
+        drawConnOverlay(g, p->overlay());
+        uint16_t* px = (uint16_t*)sp.getBuffer();
+        if (y0 + s_stripH >= SCR_H)                    // bottom strip: no next row
+            memcpy(px + s_stripH * SCR_W, px + (s_stripH - 1) * SCR_W, SCR_W * 2);
+        uint16_t* out = s_out[i % s_nbuf];
+        if (i >= s_nbuf) gLcd->waitDMA();              // buffer may still be going out
+        scale43::strip(px, SCR_W, s_stripH, out, s_line);
+        gLcd->pushImageDMA(OUT_X, y0 * 4 / 3, OUT_W, outRows, (const lgfx::swap565_t*)out);
+    }
+    gLcd->endWrite();
+    gLcd->waitDMA();
+}
+#else
 void renderFrame() {
     Page* p = s_pages[s_page];
     p->update(s_now);
@@ -212,6 +275,7 @@ void renderFrame() {
     gLcd->endWrite();
     gLcd->waitDMA();
 }
+#endif
 
 // ── Input ────────────────────────────────────────────────────────────────
 bool dispatch(const TouchEvt& e) {
@@ -230,6 +294,9 @@ void pollTouch() {
     if (!s_touchOn) return;
     int32_t x, y;
     bool down = gLcd->getTouch(&x, &y) > 0;
+#if DISP_SCALE43
+    if (down) { x = scale43::toUi(x, OUT_X, SCR_W); y = scale43::toUi(y, 0, SCR_H); }
+#endif
     uint32_t now = millis();
     if (down) {
         s_tLastSeen = now;
@@ -312,10 +379,10 @@ void splash() {
     gLcd->setTextDatum(middle_center);
     gLcd->setFont(F_BIG);
     gLcd->setTextColor(col::ACCENT);
-    gLcd->drawString(FW_NAME, SCR_W / 2, SCR_H / 2 - 16);
+    gLcd->drawString(FW_NAME, PANEL_W / 2, PANEL_H / 2 - 16);
     gLcd->setFont(F_SMALL);
     gLcd->setTextColor(col::DIM);
-    gLcd->drawString("v" FW_VERSION "  -  " BOARD_NAME, SCR_W / 2, SCR_H / 2 + 20);
+    gLcd->drawString("v" FW_VERSION "  -  " BOARD_NAME, PANEL_W / 2, PANEL_H / 2 + 20);
 }
 
 // Something (redraw request, data the page shows, alarms) changed?
@@ -445,9 +512,17 @@ void uiCalibrateTouch() {
 }
 
 void uiBegin() {
-#if PIN_BUZZER >= 0
+#ifdef PIN_SPK_EN
+    pinMode(PIN_SPK_EN, OUTPUT);
+    digitalWrite(PIN_SPK_EN, HIGH);          // amp off
+    ledcAttachChannel(PIN_BUZZER, BEEP_HZ, 8, 2);
+    ledcWrite(PIN_BUZZER, 0);
+#elif PIN_BUZZER >= 0
     pinMode(PIN_BUZZER, OUTPUT);
     digitalWrite(PIN_BUZZER, LOW);
+#endif
+#ifdef PIN_LED_R
+    for (int pin : {PIN_LED_R, PIN_LED_G, PIN_LED_B}) { pinMode(pin, OUTPUT); digitalWrite(pin, HIGH); }  // RGB LED off
 #endif
 #if PIN_BUTTON >= 0
     pinMode(PIN_BUTTON, INPUT_PULLUP);
@@ -463,6 +538,22 @@ void uiBegin() {
     uiApplyDisplaySettings();
     splash();
 
+#if DISP_SCALE43
+    // One UI strip (+1 row) to draw into, two DMA-capable scaled strips.
+    s_nbuf = 0;
+    s_stripH = STRIP_H;
+    s_strip[0].setColorDepth(16);
+    s_strip[0].setPsram(false);
+    s_line = (uint16_t*)heap_caps_malloc(2 * OUT_W * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (s_line && s_strip[0].createSprite(SCR_W, STRIP_H + 1)) {
+        for (auto& b : s_out) {
+            b = (uint16_t*)heap_caps_malloc(OUT_W * (STRIP_H * 4 / 3) * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+            if (!b) break;
+            ++s_nbuf;
+        }
+    }
+    s_barsDirty = true;
+#else
     // Strip buffers need internal DMA-capable RAM: grab them before Wi-Fi /
     // Bluetooth start. Fall back to smaller strips or a single buffer.
     for (int h : {STRIP_H, STRIP_H / 2, STRIP_H / 4}) {
@@ -476,9 +567,10 @@ void uiBegin() {
         if (s_nbuf > 0) { s_stripH = h; break; }
         for (auto& sp : s_strip) sp.deleteSprite();
     }
+#endif
     if (s_nbuf == 0) {
         gLcd->setTextColor(col::RED);
-        gLcd->drawString("Out of memory (display buffers)", SCR_W / 2, SCR_H / 2 + 50);
+        gLcd->drawString("Out of memory (display buffers)", PANEL_W / 2, PANEL_H / 2 + 50);
     }
     Serial.printf("display: %d x %d px strip buffer(s)\n", s_nbuf, s_stripH);
 }
