@@ -29,9 +29,6 @@ uint32_t s_now = 0;
 uint32_t s_lastFrame = 0;
 uint32_t s_lastSig = 0;
 bool     s_redraw = true;
-#if DISP_SCALE43
-    s_barsDirty = true;                      // rotation may have changed
-#endif
 bool     s_touchOn = false;        // decided at boot (the setting needs a reboot)
 
 // per-frame snapshot
@@ -432,6 +429,9 @@ void uiApplyDisplaySettings() {
     gLcd->setBrightness((uint8_t)(gSettings.brightness * 255 / 100));
     if (gSettings.touchCalValid == 1 && gLcd->touch()) gLcd->setTouchCalibrate(gSettings.touchCal);
     s_redraw = true;
+#if DISP_SCALE43
+    s_barsDirty = true;                      // rotation may have changed
+#endif
 }
 
 void uiUnitsChanged() {
