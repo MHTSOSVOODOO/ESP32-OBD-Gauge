@@ -41,7 +41,8 @@ Other bits:
 
 ## Hardware
 
-- ESP32 DevKit (WROOM-32) **or** ESP32-S3-DevKitC-1
+- ESP32 DevKit (WROOM-32) **or** ESP32-S3-DevKitC-1, **or** the all-in-one
+  [4.0" ESP32-32E display board](#40-esp32-32e-display-board) (no wiring for the display)
 - For 1990s Subarus: no ELM327 needed, see [Subaru SSM](#subaru-ssm-1990s-subarus-no-elm327)
 - 2.4" or 2.8" 240×320 SPI TFT module with XPT2046 touch (the red "TJCTM24024-SPI"-style boards).
   ILI9341 and ST7789 versions both work — pick yours in **Settings → Panel driver**.
@@ -104,6 +105,30 @@ What's different on this build:
 - No Bluetooth Classic on the C5 (use a Wi-Fi ELM327); no touch panel.
 - Flash and use the serial console over the **UART-bridge USB port** (the GPS uses the native-USB pins).
 
+### 4.0" ESP32-32E display board
+
+The all-in-one 4.0" board (LCDwiki **E32R40T** with touch / E32N40T without; sold by diymore and others) has
+a classic ESP32 (ESP32-32E module), an ST7796S 480×320 panel with XPT2046 resistive touch, a speaker
+amplifier, an RGB LED and USB-C. Listings sometimes call the panel "ST7789": it's an ST7796S. Get the
+**touch** version: without it the only control is the BOOT key.
+
+It runs its own firmware image (web flasher: **Flash the 4.0" ESP32-32E board**; Arduino IDE: uncomment
+`#define BOARD_E32R40T` at the top of `Config.h`, board **ESP32 Dev Module**). The screens are the same as on
+the 320×240 builds, enlarged 4/3 with smoothing to 427×320 and centred, so round gauges stay round, with a
+thin black bar left and right. On first start it asks you to calibrate the touch screen. If red and blue
+look swapped, set **Settings → Panel colours → Swap red/blue**.
+
+| What | GPIO | Where |
+|---|---|---|
+| Alarm beeps | 26 (amp enable 4) | speaker connector: any small 8 Ω / 4 Ω speaker |
+| Subaru SSM2 TX / RX | 32 / 25 | **I2C** socket (SDA / SCL pins) → L9637D front-end |
+| Subaru SSM1 TX / RX | 21 / 19 | **SPI** socket (CS / MISO pins) → TTL front-end; leave the microSD slot empty |
+| On board | 15, 2, 14, 13, 12, 27 / 33, 36 / 22, 16, 17 / 0 | display / touch / RGB LED (kept off) / BOOT |
+
+The serial socket (IO1 / IO3) is the USB port's UART, so it's left alone: flashing and the console need it.
+The I2C and SPI sockets' power pins aren't documented: measure them before powering a front-end from them.
+Bluetooth Classic ELM327 adapters work, as on any classic ESP32.
+
 ### Subaru SSM (1990s Subarus, no ELM327)
 
 Many European pre-2001 Subarus (GC8/GF Impreza, BG/BD Legacy, early Forester) don't speak OBD-II at all, or
@@ -123,6 +148,8 @@ they share one UART and the pins of the one not in use are left as inputs.
 |---|---|---|
 | SSM2 TX → L9637D TX (pin 4) | GPIO 16 | GPIO 22 |
 | SSM2 RX ← L9637D RX (pin 1) | GPIO 21 | GPIO 21 |
+
+(On the 4.0" ESP32-32E board the pins are on its I2C and SPI sockets: see [its section](#40-esp32-32e-display-board).)
 | SSM1 TX → buffer → ECU RX | GPIO 17 | GPIO 17 |
 | SSM1 RX ← ECU TX | GPIO 18 | GPIO 16 |
 
@@ -224,7 +251,9 @@ arduino-cli upload  --fqbn esp32:esp32:esp32:PartitionScheme=huge_app -p COM5 fi
 ```
 
 Use `esp32:esp32:esp32s3:PartitionScheme=huge_app` for the S3, or `esp32:esp32:esp32c5:PartitionScheme=huge_app`
-for the C5 Wardriver (board "ESP32C5 Dev Module" in the IDE).
+for the C5 Wardriver (board "ESP32C5 Dev Module" in the IDE). For the 4.0" ESP32-32E board add
+`--build-property "compiler.cpp.extra_flags=-DBOARD_E32R40T" --build-property "compiler.c.extra_flags=-DBOARD_E32R40T"`
+to the ESP32 command (or uncomment the define in `Config.h`).
 
 ## First run
 
@@ -274,6 +303,7 @@ firmware/OBDGauge/   Arduino sketch
   Nmea.*             NMEA RMC/GGA parser + GPS clock                             [pure C++]
   SsmProto.*         Subaru SSM1/SSM2 packets, capability bits, codes, switches  [pure C++]
   SsmDtcTable.h      SSM2 trouble-code bit table (address/bit -> code, generated)
+  Scale43.*          4/3 strip enlarger for the 480x320 board                    [pure C++]
   Ssm.*              Subaru SSM link on UART2 (no ELM327)
   Gps.*, Input.*     GPS speed task, rotary encoder + buttons (ESP32-C5 build)
   Transport.*        Wi-Fi TCP / Bluetooth SPP / Demo links
@@ -287,11 +317,11 @@ Host tests (any Linux/macOS/WSL box with g++):
 
 ```bash
 g++ -std=c++17 -Ifirmware/OBDGauge -o test_parse tests/test_parse.cpp \
-  firmware/OBDGauge/{ElmParse,Pids,ElmSim,Perf,Nmea,SsmProto}.cpp && ./test_parse
+  firmware/OBDGauge/{ElmParse,Pids,ElmSim,Perf,Nmea,SsmProto,Scale43}.cpp && ./test_parse
 sh tests/run_ssm_sim.sh     # SSM1/SSM2 link code against simulated Subaru ECUs
 ```
 
-GitHub Actions runs the host tests, builds all three firmware images (ESP32, ESP32-S3, ESP32-C5) and publishes the web flasher on every push
+GitHub Actions runs the host tests, builds all four firmware images (ESP32, ESP32-S3, ESP32-C5, 4.0" ESP32-32E board) and publishes the web flasher on every push
 to `main`. Tag `vX.Y.Z` to also attach the binaries to a release.
 
 ## Safety

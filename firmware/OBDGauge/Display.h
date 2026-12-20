@@ -11,10 +11,17 @@
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
 #include "Config.h"
+#ifndef LCD_PANEL_ST7796
+  #define LCD_PANEL_ST7796 0
+#endif
 
 class LGFX_Gauge : public lgfx::LGFX_Device {
+#if LCD_PANEL_ST7796
+    lgfx::Panel_ST7796  _ili;    // the 4.0" board's fixed panel
+#else
     lgfx::Panel_ILI9341 _ili;
     lgfx::Panel_ST7789  _st;
+#endif
     lgfx::Bus_SPI       _bus;
     lgfx::Light_PWM     _light;
     lgfx::Touch_XPT2046 _touch;
@@ -36,21 +43,29 @@ public:
             cfg.pin_dc      = PIN_LCD_DC;
             _bus.config(cfg);
         }
+#if LCD_PANEL_ST7796
+        lgfx::Panel_Device* panel = &_ili;
+#else
         lgfx::Panel_Device* panel = (panelType == 1) ? (lgfx::Panel_Device*)&_st : (lgfx::Panel_Device*)&_ili;
+#endif
         panel->setBus(&_bus);
         {
             auto cfg = panel->config();
             cfg.pin_cs          = PIN_LCD_CS;
             cfg.pin_rst         = PIN_LCD_RST;
             cfg.pin_busy        = -1;
-            cfg.panel_width     = 240;
-            cfg.panel_height    = 320;
+            cfg.panel_width     = PANEL_H;   // portrait (native) size
+            cfg.panel_height    = PANEL_W;
             cfg.offset_x        = 0;
             cfg.offset_y        = 0;
             cfg.offset_rotation = 0;
             cfg.readable        = true;
             cfg.invert          = false;     // inversion is applied at runtime (invertDisplay)
+#if LCD_PANEL_ST7796
+            cfg.rgb_order       = panelType == 1;   // "panel" setting: R/B swap
+#else
             cfg.rgb_order       = false;
+#endif
             cfg.dlen_16bit      = false;
             cfg.bus_shared      = true;      // touch controller on the same bus
             panel->config(cfg);

@@ -10,6 +10,7 @@
 #include "Perf.h"
 #include "Nmea.h"
 #include "SsmProto.h"
+#include "Scale43.h"
 #include <vector>
 #include <string>
 
@@ -468,11 +469,41 @@ static void testSsm1Builtin() {
     CHECK(nd == 2);
 }
 
+static uint16_t sw16(uint16_t v) { return (uint16_t)((v >> 8) | (v << 8)); }
+static void testScale43() {
+    CHECK(scale43::outSize(320) == 427 && scale43::outSize(3) == 4 && scale43::outSize(240) == 320);
+    // flat colour stays exactly that colour everywhere
+    const int W = 320, R = 24;
+    std::vector<uint16_t> src(W * (R + 1), sw16(0xF800)), out(427 * 32, 0), line(2 * 427);
+    scale43::strip(src.data(), W, R, out.data(), line.data());
+    bool flat = true; for (uint16_t v : out) flat &= v == sw16(0xF800);
+    CHECK(flat);
+    // a black/white vertical edge: exact pixels at 3->4 anchor points, blend in between
+    std::vector<uint16_t> e(W * (R + 1));
+    for (int y = 0; y <= R; ++y) for (int x = 0; x < W; ++x) e[y * W + x] = sw16(x < 1 ? 0x0000 : 0xFFFF);
+    scale43::strip(e.data(), W, R, out.data(), line.data());
+    CHECK(out[0] == 0x0000);                                   // out col 0 = src col 0
+    CHECK(sw16(out[1]) != 0x0000 && sw16(out[1]) != 0xFFFF);   // out col 1 = 0.25 src0 + 0.75 src1
+    CHECK(out[4] == sw16(0xFFFF));                             // out col 4 = src col 3
+    CHECK(out[426] == sw16(0xFFFF));                           // right edge clamps, no overrun
+    // horizontal edge across the strip join: last out row blends with the extra row
+    std::vector<uint16_t> h(W * (R + 1), sw16(0x0000));
+    for (int x = 0; x < W; ++x) h[R * W + x] = sw16(0xFFFF);  // the next strip's first row is white
+    scale43::strip(h.data(), W, R, out.data(), line.data());
+    CHECK(out[0] == 0x0000 && out[30 * 427] == 0x0000);
+    uint16_t last = sw16(out[31 * 427]);
+    CHECK(last != 0x0000 && last != 0xFFFF);                   // 0.75 row 23 + 0.25 row 24
+    // touch mapping back to the UI
+    CHECK(scale43::toUi(26, 26, 320) == 0 && scale43::toUi(452, 26, 320) == 319);
+    CHECK(scale43::toUi(0, 26, 320) == 0 && scale43::toUi(479, 26, 320) == 319);
+    CHECK(scale43::toUi(160, 0, 240) == 120);
+}
+
 int main() {
     testSingle(); testSearchingAndTwoEcus(); testMultiFrameMultiPid(); testStatuses();
     testSupported(); testDtcs(); testMisc(); testPidDecode(); testSimRoundTrip(); testPerf();
     testInterleavedEcus(); testStrayContinuation(); testProtocolWithEcho(); testPerfGaps(); testSimShortCommand();
-    testNmea(); testSsm2(); testSsm1(); testSsm2Extras(); testSsm1Builtin();
+    testNmea(); testSsm2(); testSsm1(); testSsm2Extras(); testSsm1Builtin(); testScale43();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -24,6 +24,7 @@ h1 span{color:var(--acc)}
 .lead{color:var(--dim);font-size:18px;margin:0 0 26px;max-width:34em}
 .flash{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
 .flash p{margin:10px 0 0;color:var(--dim);font-size:13px}
+.btn.alt{background:transparent;color:var(--acc);border:1px solid var(--acc);margin-top:6px}
 esp-web-install-button button,.btn{background:var(--acc);color:#00131b;border:0;border-radius:10px;padding:13px 22px;font:700 16px system-ui;cursor:pointer}
 .ver{font-family:var(--mono);font-size:12px;color:var(--dim)}
 .screen{background:#000;border:10px solid #1a1f26;border-radius:14px;aspect-ratio:4/3;box-shadow:0 30px 80px #000a,0 0 0 1px #2b333d;overflow:hidden}
@@ -66,6 +67,11 @@ footer{color:var(--dim);font-size:13px;padding:30px 0 50px;border-top:1px solid 
         <span slot="not-allowed">Flashing needs a secure (https) page.</span>
       </esp-web-install-button>
       <p>Plug the board in by USB, click the button, pick its serial port. Works for <b>ESP32</b>, <b>ESP32-S3</b> and <b>ESP32-C5</b> — the right image is chosen automatically. On the C5 Wardriver use the <b>UART</b> USB port. <span class="ver">v__VERSION__ · build __BUILD__</span></p>
+      <esp-web-install-button manifest="manifest-esp32-4in.json">
+        <button slot="activate" class="btn alt">Flash the 4.0" ESP32-32E board</button>
+        <span slot="unsupported"></span><span slot="not-allowed"></span>
+      </esp-web-install-button>
+      <p>The all-in-one <b>4.0" 480×320 ESP32-32E display board</b> (LCDwiki E32R40T, sold by diymore and others) has its own image: use this button for it.</p>
     </div>
   </div>
   <div>
@@ -108,7 +114,7 @@ footer{color:var(--dim);font-size:13px;padding:30px 0 50px;border-top:1px solid 
 <section id="hardware">
   <h2>Hardware</h2>
   <p class="sub">An ESP32 or ESP32-S3 dev board, a 2.4" or 2.8" 240×320 SPI TFT with XPT2046 touch (ILI9341 or ST7789 — selectable), and an ELM327 adapter.</p>
-  <div class="tabs"><button class="on" data-t="esp32">ESP32 DevKit</button><button data-t="s3">ESP32-S3 DevKitC-1</button><button data-t="c5">ESP32-C5 Wardriver</button></div>
+  <div class="tabs"><button class="on" data-t="esp32">ESP32 DevKit</button><button data-t="s3">ESP32-S3 DevKitC-1</button><button data-t="c5">ESP32-C5 Wardriver</button><button data-t="e4">4.0" ESP32-32E board</button></div>
   <table id="t-esp32"><tr><th>Display pin</th><th>ESP32 GPIO</th><th>Note</th></tr>
     <tr><td>VCC</td><td><code>3V3</code></td><td>module's J1 pad: bridged for 3.3 V, open for 5 V</td></tr>
     <tr><td>GND</td><td><code>GND</code></td><td></td></tr>
@@ -145,6 +151,13 @@ footer{color:var(--dim);font-size:13px;padding:30px 0 50px;border-top:1px solid 
     <tr><td>Encoder A / B</td><td><code>2</code> / <code>7</code></td><td>turn = page / move</td></tr>
     <tr><td>Encoder push / BACK / ACTION</td><td><code>25</code> / <code>26</code> / <code>15</code></td><td>buttons to GND, internal pull-ups</td></tr>
   </table>
+  <table id="t-e4" hidden><tr><th>Part / connector</th><th>ESP32 GPIO</th><th>Note</th></tr>
+    <tr><td>Display, touch, backlight</td><td>on board</td><td>ST7796S 480×320 + XPT2046; the 320×240 screens are scaled 4/3</td></tr>
+    <tr><td>Speaker connector</td><td><code>26</code> (+ amp enable <code>4</code>)</td><td>alarm beeps; any small 8 Ω speaker</td></tr>
+    <tr><td>I2C socket → SSM2 K-line</td><td><code>32</code> TX / <code>25</code> RX</td><td>to an L9637D front-end (Subaru SSM)</td></tr>
+    <tr><td>SPI socket → SSM1</td><td><code>21</code> TX / <code>19</code> RX</td><td>leave the microSD slot empty</td></tr>
+    <tr><td>Power</td><td>USB-C</td><td>5 V from a car USB charger</td></tr>
+  </table>
   <p class="note">Bluetooth Classic ELM327 adapters only work with the original ESP32 (the S3 has no Bluetooth Classic). Wi-Fi adapters work with both. Power the gauge from a decent 5 V USB car charger.</p>
 </section>
 
@@ -172,7 +185,7 @@ h+=`<path d="M${x0},${y0} A${r1},${r1} 0 0 1 ${x1},${y1} L${x2},${y2} A${r0},${r
 for(let k=0;k<=8;k++){const[x,y]=pt(135+270*k/8,68);h+=`<text x="${x}" y="${y+4}" fill="${k>=7?'#ff3228':'#828c98'}" font-size="11" text-anchor="middle">${k}</text>`}
 g.innerHTML=h})();
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x==b));
-['esp32','s3','c5'].forEach(t=>document.getElementById('t-'+t).hidden=b.dataset.t!=t)});
+['esp32','s3','c5','e4'].forEach(t=>document.getElementById('t-'+t).hidden=b.dataset.t!=t)});
 </script>
 </body>
 </html>
