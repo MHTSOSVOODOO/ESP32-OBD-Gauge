@@ -72,6 +72,11 @@ footer{color:var(--dim);font-size:13px;padding:30px 0 50px;border-top:1px solid 
         <span slot="unsupported"></span><span slot="not-allowed"></span>
       </esp-web-install-button>
       <p>The all-in-one <b>4.0" 480×320 ESP32-32E display board</b> (LCDwiki E32R40T, sold by diymore and others) has its own image: use this button for it.</p>
+      <esp-web-install-button manifest="manifest-esp32-tdisplay.json">
+        <button slot="activate" class="btn alt">Flash a T-Display (1.14")</button>
+        <span slot="unsupported"></span><span slot="not-allowed"></span>
+      </esp-web-install-button>
+      <p>The <b>LilyGO T-Display</b> and its clones (TENSTAR etc.) have their own image too. It's a test build: the screens are shrunk to fit 240×135, and the two buttons drive the menus.</p>
     </div>
   </div>
   <div>
@@ -114,7 +119,7 @@ footer{color:var(--dim);font-size:13px;padding:30px 0 50px;border-top:1px solid 
 <section id="hardware">
   <h2>Hardware</h2>
   <p class="sub">An ESP32 or ESP32-S3 dev board, a 2.4" or 2.8" 240×320 SPI TFT with XPT2046 touch (ILI9341 or ST7789 — selectable), and an ELM327 adapter.</p>
-  <div class="tabs"><button class="on" data-t="esp32">ESP32 DevKit</button><button data-t="s3">ESP32-S3 DevKitC-1</button><button data-t="c5">ESP32-C5 Wardriver</button><button data-t="e4">4.0" ESP32-32E board</button></div>
+  <div class="tabs"><button class="on" data-t="esp32">ESP32 DevKit</button><button data-t="s3">ESP32-S3 DevKitC-1</button><button data-t="c5">ESP32-C5 Wardriver</button><button data-t="e4">4.0" ESP32-32E board</button><button data-t="td">T-Display</button></div>
   <table id="t-esp32"><tr><th>Display pin</th><th>ESP32 GPIO</th><th>Note</th></tr>
     <tr><td>VCC</td><td><code>3V3</code></td><td>module's J1 pad: bridged for 3.3 V, open for 5 V</td></tr>
     <tr><td>GND</td><td><code>GND</code></td><td></td></tr>
@@ -158,6 +163,14 @@ footer{color:var(--dim);font-size:13px;padding:30px 0 50px;border-top:1px solid 
     <tr><td>SPI socket → SSM1</td><td><code>21</code> TX / <code>19</code> RX</td><td>leave the microSD slot empty</td></tr>
     <tr><td>Power</td><td>USB-C</td><td>5 V from a car USB charger</td></tr>
   </table>
+  <table id="t-td" hidden><tr><th>Part / pin</th><th>ESP32 GPIO</th><th>Note</th></tr>
+    <tr><td>Display, backlight</td><td>on board</td><td>ST7789 240×135; the 320×240 screens are shrunk 9/16</td></tr>
+    <tr><td>Button NEXT</td><td><code>35</code></td><td>press = next page / item / +, hold = previous / − (repeats)</td></tr>
+    <tr><td>Button SEL (BOOT)</td><td><code>0</code></td><td>press = select, hold = back; both buttons together = action</td></tr>
+    <tr><td>SSM2 K-line TX / RX</td><td><code>22</code> / <code>21</code></td><td>to an L9637D front-end (Subaru SSM)</td></tr>
+    <tr><td>SSM1 TX / RX</td><td><code>17</code> / <code>13</code></td><td>to the SSM1 TTL front-end</td></tr>
+    <tr><td>Power</td><td>USB-C</td><td>USB chip CH9102F: install the WCH driver on Windows if no port shows up</td></tr>
+  </table>
   <p class="note">Bluetooth Classic ELM327 adapters only work with the original ESP32 (the S3 has no Bluetooth Classic). Wi-Fi adapters work with both. Power the gauge from a decent 5 V USB car charger.</p>
 </section>
 
@@ -185,7 +198,7 @@ h+=`<path d="M${x0},${y0} A${r1},${r1} 0 0 1 ${x1},${y1} L${x2},${y2} A${r0},${r
 for(let k=0;k<=8;k++){const[x,y]=pt(135+270*k/8,68);h+=`<text x="${x}" y="${y+4}" fill="${k>=7?'#ff3228':'#828c98'}" font-size="11" text-anchor="middle">${k}</text>`}
 g.innerHTML=h})();
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x==b));
-['esp32','s3','c5','e4'].forEach(t=>document.getElementById('t-'+t).hidden=b.dataset.t!=t)});
+['esp32','s3','c5','e4','td'].forEach(t=>document.getElementById('t-'+t).hidden=b.dataset.t!=t)});
 </script>
 </body>
 </html>

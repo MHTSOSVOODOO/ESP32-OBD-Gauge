@@ -1,0 +1,29 @@
+{
+  "name": "OBD Gauge (T-Display 1.14in)",
+  "version": "1.0.0",
+  "new_install_prompt_erase": true,
+  "new_install_improv_wait_time": 0,
+  "builds": [
+    {
+      "chipFamily": "ESP32",
+      "parts": [
+        {
+          "path": "firmware/esp32-tdisplay/bootloader.bin",
+          "offset": 4096
+        },
+        {
+          "path": "firmware/esp32-tdisplay/partitions.bin",
+          "offset": 32768
+        },
+        {
+          "path": "firmware/esp32-tdisplay/boot_app0.bin",
+          "offset": 57344
+        },
+        {
+          "path": "firmware/esp32-tdisplay/firmware.bin",
+          "offset": 65536
+        }
+      ]
+    }
+  ]
+}

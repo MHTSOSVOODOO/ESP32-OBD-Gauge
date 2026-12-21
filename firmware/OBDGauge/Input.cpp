@@ -1,5 +1,6 @@
 #include "Input.h"
 #include "Config.h"
+#include <initializer_list>
 
 #if HAS_ENCODER
 
@@ -121,6 +122,114 @@ Key inputPoll() {
             }
         }
     }
+
+    if (s_qn == 0) return KEY_NONE;
+    Key k = s_q[0];
+    for (int i = 1; i < s_qn; ++i) s_q[i - 1] = s_q[i];
+    --s_qn;
+    return k;
+}
+
+#elif HAS_BUTTONS2
+
+// Two buttons (T-Display): see the mapping in Input.h.
+namespace {
+
+struct Btn {
+    uint8_t  pin;
+    bool     down;               // debounced state
+    uint32_t since;              // when it went down
+    uint32_t upSince;            // when it last read released while down (0 = not)
+    bool     held;               // the long-press key was sent
+    uint32_t repeatAt;           // next auto-repeat (NEXT only)
+    volatile bool fell;          // a press edge seen by the interrupt
+    volatile uint32_t fellAt;
+};
+
+Btn s_next{PIN_BTN_NEXT, false, 0, 0, false, 0, false, 0};
+Btn s_sel {PIN_BTN_SEL,  false, 0, 0, false, 0, false, 0};
+bool s_chord = false;            // both were down together: ACTION on release
+
+void ARDUINO_ISR_ATTR btnIsr(void* arg) {
+    Btn* b = (Btn*)arg;
+    uint32_t now = millis();
+    if (!b->fell && now - b->fellAt > 30) { b->fell = true; b->fellAt = now; }
+}
+
+const int QMAX = 8;
+Key s_q[QMAX];
+int s_qn = 0;
+void push(Key k) { if (s_qn < QMAX) s_q[s_qn++] = k; }
+
+const uint32_t DEBOUNCE_MS = 25;
+const uint32_t REPEAT_MS   = 220;
+
+// Debounce one button. Sets pressed/released for this poll; a press that
+// came and went between two polls gives both.
+void step(Btn& b, uint32_t now, bool& pressed, bool& released) {
+    pressed = released = false;
+    bool level = digitalRead(b.pin) == LOW;
+    if (!b.down) {
+        if (b.fell && now - b.fellAt >= DEBOUNCE_MS) {
+            b.fell = false;
+            pressed = true;
+            b.held = false;
+            b.since = b.fellAt;
+            if (level) b.down = true;
+            else { released = true; b.fellAt = now; }    // pressed and let go between polls
+        }
+    } else if (level) {
+        b.upSince = 0;
+    } else if (!b.upSince) {
+        b.upSince = now ? now : 1;                       // released: wait for it to stay released
+    } else if (now - b.upSince >= DEBOUNCE_MS && now - b.since >= DEBOUNCE_MS) {
+        b.down = false;
+        b.upSince = 0;
+        b.fellAt = now;                                  // ignore release bounce (30 ms ISR lockout)
+        b.fell = false;
+        released = true;
+    }
+}
+
+} // namespace
+
+void inputBegin() {
+    pinMode(PIN_BTN_NEXT, INPUT);          // GPIO35: input-only, pulled up on the board
+    pinMode(PIN_BTN_SEL, INPUT_PULLUP);
+    for (Btn* b : {&s_next, &s_sel})
+        attachInterruptArg(digitalPinToInterrupt(b->pin), btnIsr, b, FALLING);
+}
+
+Key inputPoll() {
+    uint32_t now = millis();
+    bool nP, nR, sP, sR;
+    step(s_next, now, nP, nR);
+    step(s_sel, now, sP, sR);
+
+    // Both down at once (or one tapped while the other is held) = a chord.
+    bool nActive = s_next.down || nP, sActive = s_sel.down || sP;
+    if (nActive && sActive) s_chord = true;
+
+    if (s_chord) {
+        if (!s_next.down && !s_sel.down) { s_chord = false; push(KEY_ACTION); }
+    } else {
+        // NEXT: short = CW; held = CCW, repeating while held
+        if (s_next.down) {
+            if (!s_next.held && now - s_next.since >= BUTTON_LONG_MS) {
+                s_next.held = true; s_next.repeatAt = now + REPEAT_MS; push(KEY_CCW);
+            } else if (s_next.held && (int32_t)(now - s_next.repeatAt) >= 0) {
+                s_next.repeatAt += REPEAT_MS; push(KEY_CCW);
+            }
+        }
+        if (nR && !s_next.held) push(KEY_CW);
+        // SEL: short = SELECT; held = BACK
+        if (s_sel.down && !s_sel.held && now - s_sel.since >= BUTTON_LONG_MS) {
+            s_sel.held = true; push(KEY_BACK);
+        }
+        if (sR && !s_sel.held) push(KEY_SELECT);
+    }
+    // A chord also cancels the long-press keys of the buttons in it.
+    if (s_chord) { s_next.held = true; s_sel.held = true; }
 
     if (s_qn == 0) return KEY_NONE;
     Key k = s_q[0];

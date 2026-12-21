@@ -95,7 +95,7 @@ class SettingsPage : public Page {
             case IT_ACTION:
                 if (it.id == A_WIFI_PICK) return gSettings.wifiSsid[0] ? String(gSettings.wifiSsid) : String("(none)");
                 if (it.id == A_REBOOT && settingsRebootPending()) return "needed";
-                if (it.id == A_FACTORY && _factoryArmed) return "tap again!";
+                if (it.id == A_FACTORY && _factoryArmed) return HAS_KEYS ? "again!" : "tap again!";
                 return ">";
             case IT_INFO:
                 switch (it.id) {
@@ -179,7 +179,7 @@ class SettingsPage : public Page {
         String v = fieldDisplay(*_edit);
         const lgfx::IFont* f = g.textWidth(v.c_str(), F_BIG) < MW - 20 ? F_BIG : F_MED;
         g.text(fit(g, v, f, MW - 20).c_str(), MX + MW / 2, MY + 80, f, col::ACCENT, middle_center);
-        g.text(HAS_ENCODER ? "turn to change, SELECT = done" : "hold +/- for big steps",
+        g.text(HAS_KEYS ? HINT_EDIT : "hold +/- for big steps",
                MX + MW / 2, MY + 112, F_SMALL, col::FAINT, top_center);
         const int bw = 80;
         g.fillRound(MX + 10, BY, bw, BH, 8, col::PANEL);
@@ -254,13 +254,13 @@ class SettingsPage : public Page {
             for (int i = 0; i < _pickN; ++i) {
                 int y = MY + 34 + i * 20;
                 bool cur = _ssid[i] == gSettings.wifiSsid;
-                if (HAS_ENCODER && i == _pickSel) g.fillRect(MX + 4, y - 3, MW - 8, 20, col::PANEL);
+                if (HAS_KEYS && i == _pickSel) g.fillRect(MX + 4, y - 3, MW - 8, 20, col::PANEL);
                 g.text(fit(g, _ssid[i], F_SMALL, MW - 90).c_str(), MX + 10, y, F_SMALL, cur ? col::ACCENT : col::TEXT);
                 char r[16]; snprintf(r, sizeof r, "%s%d", _open[i] ? "" : "lock ", _rssi[i]);
                 g.text(r, MX + MW - 10, y, F_SMALL, col::DIM, top_right);
             }
         }
-        g.text(HAS_ENCODER ? "SELECT picks, BACK cancels" : "tap a network, or here to cancel",
+        g.text(HAS_KEYS ? HINT_PICK : "tap a network, or here to cancel",
                MX + MW / 2, MY + MH - 18, F_SMALL, col::FAINT, top_center);
     }
 

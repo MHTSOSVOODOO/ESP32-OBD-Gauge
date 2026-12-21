@@ -11,6 +11,7 @@
 #include "Nmea.h"
 #include "SsmProto.h"
 #include "Scale43.h"
+#include "Shrink916.h"
 #include <vector>
 #include <string>
 
@@ -499,11 +500,37 @@ static void testScale43() {
     CHECK(scale43::toUi(160, 0, 240) == 120);
 }
 
+static void testShrink916() {
+    CHECK(shrink916::outSize(320) == 180 && shrink916::outSize(240) == 135 && shrink916::outSize(48) == 27);
+    const int W = 320, R = 48, OW = 180, OR = 27;
+    // exact-size buffers: ASan catches any read past the strip
+    std::vector<uint16_t> src(W * R, sw16(0x07E0)), out(OW * OR, 0);
+    shrink916::strip(src.data(), W, R, out.data());
+    bool flat = true; for (uint16_t v : out) flat &= v == sw16(0x07E0);
+    CHECK(flat);                                               // flat colour stays exact
+    // a white block over source columns 0..15 maps exactly onto output columns 0..8
+    for (int y = 0; y < R; ++y) for (int x = 0; x < W; ++x) src[y * W + x] = sw16(x < 16 ? 0xFFFF : 0x0000);
+    shrink916::strip(src.data(), W, R, out.data());
+    CHECK(out[0] == sw16(0xFFFF) && out[8] == sw16(0xFFFF) && out[9] == 0x0000 && out[OW - 1] == 0x0000);
+    // a 1-pixel line is kept as a partial (grey) pixel, not dropped
+    for (int y = 0; y < R; ++y) for (int x = 0; x < W; ++x) src[y * W + x] = sw16(x == 20 ? 0xFFFF : 0x0000);
+    shrink916::strip(src.data(), W, R, out.data());
+    int lit = 0; for (int c = 0; c < OW; ++c) if (out[c]) ++lit;
+    CHECK(lit >= 1 && lit <= 2 && sw16(out[11]) != 0xFFFF);  // src 20 -> out ~11.25
+    // area averaging keeps the mean brightness (random picture)
+    uint32_t seed = 12345; double ms = 0, mo = 0;
+    for (auto& v : src) { seed = seed * 1103515245u + 12345u; v = sw16((uint16_t)(seed >> 16)); ms += sw16(v) >> 11; }
+    shrink916::strip(src.data(), W, R, out.data());
+    for (uint16_t v : out) mo += sw16(v) >> 11;
+    ms /= src.size(); mo /= out.size();
+    CHECK(std::fabs(ms - mo) < 0.6);
+}
+
 int main() {
     testSingle(); testSearchingAndTwoEcus(); testMultiFrameMultiPid(); testStatuses();
     testSupported(); testDtcs(); testMisc(); testPidDecode(); testSimRoundTrip(); testPerf();
     testInterleavedEcus(); testStrayContinuation(); testProtocolWithEcho(); testPerfGaps(); testSimShortCommand();
-    testNmea(); testSsm2(); testSsm1(); testSsm2Extras(); testSsm1Builtin(); testScale43();
+    testNmea(); testSsm2(); testSsm1(); testSsm2Extras(); testSsm1Builtin(); testScale43(); testShrink916();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

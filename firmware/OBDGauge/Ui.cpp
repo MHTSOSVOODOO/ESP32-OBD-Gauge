@@ -1,5 +1,6 @@
 #include "Ui.h"
 #include "Scale43.h"
+#include "Shrink916.h"
 #include "UiCore.h"
 #include "Config.h"
 #include "Settings.h"
@@ -14,10 +15,12 @@ LGFX_Gauge* gLcd = nullptr;
 namespace {
 
 LGFX_Sprite s_strip[2];
-#if DISP_SCALE43
+#if DISP_SCALED
 uint16_t* s_out[2] = {nullptr, nullptr};   // scaled strips going out by DMA
-uint16_t* s_line = nullptr;                // scaler scratch
 bool      s_barsDirty = true;              // repaint the side bars next frame
+#endif
+#if DISP_SCALE43
+uint16_t* s_line = nullptr;                // scaler scratch
 #endif
 int      s_nbuf = 0;               // strip buffers we got (2 normally, 1 if RAM is short)
 int      s_stripH = STRIP_H;
@@ -218,15 +221,17 @@ void drawConnOverlay(Gc& g, uint8_t style) {
     g.text(l2, x + w / 2, y + 36, F_SMALL, col::DIM, top_center);
 }
 
-#if DISP_SCALE43
-// 4.0" board: draw each 320x24 UI strip (plus one row of the next strip, so
-// the smoothing joins up), enlarge it 4/3 and send the 427x32 result.
+#if DISP_SCALED
+// Boards whose panel isn't 320x240: draw each UI strip, scale it, send it.
+//  4.0" board: 320x24 strips (plus one row of the next strip, so the
+//              smoothing joins up), enlarged 4/3 to 427x32.
+//  T-Display:  320x48 strips, shrunk 9/16 to 180x27.
 void renderFrame() {
     Page* p = s_pages[s_page];
     p->update(s_now);
     if (s_nbuf == 0) return;
     LGFX_Sprite& sp = s_strip[0];
-    const int outRows = s_stripH * 4 / 3;
+    const int outRows = OUT_ROWS(s_stripH);
     gLcd->startWrite();
     if (s_barsDirty) {
         gLcd->fillRect(0, 0, OUT_X, PANEL_H, col::BG);
@@ -235,18 +240,26 @@ void renderFrame() {
     }
     int i = 0;
     for (int y0 = 0; y0 < SCR_H; y0 += s_stripH, ++i) {
+#if DISP_SCALE43
         Gc g{&sp, y0, s_stripH + 1};
+#else
+        Gc g{&sp, y0, s_stripH};
+#endif
         sp.fillScreen(col::BG);
         p->draw(g);
         drawStatus(g);
         drawConnOverlay(g, p->overlay());
         uint16_t* px = (uint16_t*)sp.getBuffer();
-        if (y0 + s_stripH >= SCR_H)                    // bottom strip: no next row
-            memcpy(px + s_stripH * SCR_W, px + (s_stripH - 1) * SCR_W, SCR_W * 2);
         uint16_t* out = s_out[i % s_nbuf];
         if (i >= s_nbuf) gLcd->waitDMA();              // buffer may still be going out
+#if DISP_SCALE43
+        if (y0 + s_stripH >= SCR_H)                    // bottom strip: no next row
+            memcpy(px + s_stripH * SCR_W, px + (s_stripH - 1) * SCR_W, SCR_W * 2);
         scale43::strip(px, SCR_W, s_stripH, out, s_line);
-        gLcd->pushImageDMA(OUT_X, y0 * 4 / 3, OUT_W, outRows, (const lgfx::swap565_t*)out);
+#else
+        shrink916::strip(px, SCR_W, s_stripH, out);
+#endif
+        gLcd->pushImageDMA(OUT_X, OUT_ROWS(y0), OUT_W, outRows, (const lgfx::swap565_t*)out);
     }
     gLcd->endWrite();
     gLcd->waitDMA();
@@ -429,7 +442,7 @@ void uiApplyDisplaySettings() {
     gLcd->setBrightness((uint8_t)(gSettings.brightness * 255 / 100));
     if (gSettings.touchCalValid == 1 && gLcd->touch()) gLcd->setTouchCalibrate(gSettings.touchCal);
     s_redraw = true;
-#if DISP_SCALE43
+#if DISP_SCALED
     s_barsDirty = true;                      // rotation may have changed
 #endif
 }
@@ -538,16 +551,21 @@ void uiBegin() {
     uiApplyDisplaySettings();
     splash();
 
-#if DISP_SCALE43
-    // One UI strip (+1 row) to draw into, two DMA-capable scaled strips.
+#if DISP_SCALED
+    // One UI strip to draw into, two DMA-capable scaled strips.
     s_nbuf = 0;
     s_stripH = STRIP_H;
     s_strip[0].setColorDepth(16);
     s_strip[0].setPsram(false);
+#if DISP_SCALE43
     s_line = (uint16_t*)heap_caps_malloc(2 * OUT_W * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (s_line && s_strip[0].createSprite(SCR_W, STRIP_H + 1)) {
+    bool drawBuf = s_line && s_strip[0].createSprite(SCR_W, STRIP_H + 1);   // +1: next strip's first row
+#else
+    bool drawBuf = s_strip[0].createSprite(SCR_W, STRIP_H);
+#endif
+    if (drawBuf) {
         for (auto& b : s_out) {
-            b = (uint16_t*)heap_caps_malloc(OUT_W * (STRIP_H * 4 / 3) * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+            b = (uint16_t*)heap_caps_malloc(OUT_W * OUT_ROWS(STRIP_H) * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
             if (!b) break;
             ++s_nbuf;
         }

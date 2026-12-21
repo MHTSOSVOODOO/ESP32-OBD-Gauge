@@ -536,7 +536,7 @@ public:
                 break;
             }
         }
-        g.text(HAS_ENCODER ? "SELECT = re-arm" : "tap = re-arm", 82, 214, F_SMALL, col::FAINT, middle_center);
+        g.text(HAS_KEYS ? "SELECT = re-arm" : "tap = re-arm", 82, 214, F_SMALL, col::FAINT, middle_center);
 
         for (int i = 0; i < PerfTimer::N; ++i) {
             int y = 22 + i * 54;
@@ -616,7 +616,7 @@ public:
         g.fillCircle(16, 31, 8, !milKnown ? col::FAINT : milOn ? col::AMBER : col::GREEN_D);
         g.text(!milKnown ? "MIL unknown" : milOn ? "Check engine ON" : "Check engine off", 30, 23, F_MED,
                milOn ? col::AMBER : col::TEXT);
-        const char* msg = busy() ? "Working..." : (_rep.seq ? _rep.message : (HAS_ENCODER ? "SELECT reads the codes" : "Tap READ to read the codes"));
+        const char* msg = busy() ? "Working..." : (_rep.seq ? _rep.message : (HAS_KEYS ? "SELECT reads the codes" : "Tap READ to read the codes"));
         g.text(msg, 8, 44, F_SMALL, col::DIM);
 
         g.fillRound(4, 62, 312, 130, 6, col::PANEL);
@@ -639,10 +639,11 @@ public:
             g.text("No trouble codes", 160, 127, F_MED2, col::GREEN, middle_center);
 
         g.fillRound(4, 196, 152, 40, 8, col::PANEL2);
-        g.text(HAS_ENCODER ? "READ (SEL)" : "READ", 80, 216, F_MED2, col::ACCENT, middle_center);
+        g.text(HAS_KEYS ? "READ (SEL)" : "READ", 80, 216, F_MED2, col::ACCENT, middle_center);
         bool armed = _clearArmed != 0;
         g.fillRound(164, 196, 152, 40, 8, armed ? col::RED : col::PANEL2);
-        g.text(armed ? "AGAIN TO CLEAR" : (HAS_ENCODER ? "CLEAR (ACT)" : "CLEAR"), 240, 216, armed ? F_MED : F_MED2,
+        g.text(armed ? "AGAIN TO CLEAR" : (HAS_KEYS ? "CLEAR (" HINT_ACTION ")" : "CLEAR"), 240, 216,
+               (armed || HAS_BUTTONS2) ? F_MED : F_MED2,
                armed ? col::TEXT : col::RED, middle_center);
     }
 
