@@ -467,10 +467,11 @@ public:
         _gps = uiUsingGpsSpeed();
         restart();                      // samples were not fed while away: start clean
     }
-    // SELECT or ACTION: re-arm. Hold SELECT: clear the best times.
+    // SELECT or ACTION: re-arm. Hold SELECT (encoder) or both buttons
+    // (two-button board, where holding SEL means BACK): clear the best times.
     bool onKey(Key k) override {
         if (k == KEY_SELECT) { restart(); return true; }
-        if (k == KEY_SELECT_LONG) {
+        if (k == KEY_SELECT_LONG || (HAS_BUTTONS2 && k == KEY_ACTION)) {
             for (int i = 0; i < PerfTimer::N; ++i) s_perf.setBest(i, NAN);
             bestsClearAll();
             return true;
@@ -632,7 +633,7 @@ public:
             g.text(tag, x + (strlen(d.code) > 5 ? 100 : 82), y + 6, F_SMALL, col::DIM);   // "SU5-11" is wider
         }
         if (_rep.count > shown) {
-            char more[32]; snprintf(more, sizeof more, "+%d more - see the web page", _rep.count - shown);
+            char more[40]; snprintf(more, sizeof more, "+%d more - see the web page", _rep.count - shown);
             g.text(more, 160, 172, F_SMALL, col::DIM, top_center);
         }
         if (_rep.seq && _rep.count == 0 && !busy() && _rep.ok)

@@ -47,11 +47,15 @@ bool     s_longFired = false, s_dragging = false;
 
 // button
 bool     s_btnDown = false;
+#if PIN_BUTTON >= 0
 uint32_t s_btnSince = 0;
+#endif
 bool     s_btnLong = false;
 
 // buzzer / alarms
+#if PIN_BUZZER >= 0
 uint32_t s_buzzUntil = 0;
+#endif
 bool     s_shift = false;
 uint32_t s_shiftOffSince = 0;
 uint32_t s_alarmMask = 0;
@@ -65,17 +69,9 @@ char     s_alarmText[40] = "";
 const uint32_t BEEP_HZ = 2700;
 void buzzOn()  { digitalWrite(PIN_SPK_EN, LOW); ledcWrite(PIN_BUZZER, 128); }
 void buzzOff() { ledcWrite(PIN_BUZZER, 0); digitalWrite(PIN_SPK_EN, HIGH); }
-#else
-void buzzOn()  {
-#if PIN_BUZZER >= 0
-    digitalWrite(PIN_BUZZER, HIGH);
-#endif
-}
-void buzzOff() {
-#if PIN_BUZZER >= 0
-    digitalWrite(PIN_BUZZER, LOW);
-#endif
-}
+#elif PIN_BUZZER >= 0
+void buzzOn()  { digitalWrite(PIN_BUZZER, HIGH); }
+void buzzOff() { digitalWrite(PIN_BUZZER, LOW); }
 #endif
 
 void beep(uint16_t ms) {
@@ -84,6 +80,8 @@ void beep(uint16_t ms) {
     buzzOn();
     s_buzzUntil = millis() + ms;
     if (!s_buzzUntil) s_buzzUntil = 1;
+#else
+    (void)ms;
 #endif
 }
 
@@ -366,10 +364,12 @@ void pollButton() {
 void handleKey(Key k) {
     Page* p = s_pages[s_page];
     s_redraw = true;
+    const bool repeat = k == KEY_CCW_REPEAT;
+    if (repeat) k = KEY_CCW;
     if (p->onKey(k)) return;
     switch (k) {
         case KEY_CW:     if (!p->modal()) uiGotoPage((s_page + 1) % PAGE_COUNT); break;
-        case KEY_CCW:    if (!p->modal()) uiGotoPage((s_page + PAGE_COUNT - 1) % PAGE_COUNT); break;
+        case KEY_CCW:    if (!p->modal() && !repeat) uiGotoPage((s_page + PAGE_COUNT - 1) % PAGE_COUNT); break;
         case KEY_BACK:   if (!p->onBack()) uiGotoPage(0); break;
         case KEY_ACTION: p->onButtonLong(); break;
         default: break;

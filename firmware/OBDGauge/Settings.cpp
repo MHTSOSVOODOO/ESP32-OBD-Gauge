@@ -267,7 +267,9 @@ static const Field kFields[] = {
   {"oil_warn",   "Oil alarm C (0=off)", "Gauge",   F_I16,   OFF(oilWarn),     2,          0,    160,   1, nullptr,                       FX_NONE,    false},
   {"volt_low",   "Low voltage alarm",   "Gauge",   F_VOLT10,OFF(voltLow),     2,          100,  140,   1, nullptr,                       FX_NONE,    false},
   {"volt_high",  "High voltage alarm",  "Gauge",   F_VOLT10,OFF(voltHigh),    2,          140,  170,   1, nullptr,                       FX_NONE,    false},
+#if PIN_BUZZER >= 0
   {"buzzer",     "Buzzer",              "Gauge",   F_BOOL,  OFF(buzzer),      1,          0,    1,     1, nullptr,                       FX_NONE,    false},
+#endif
   {"main1",      "Dash tile 1",         "Layout",  F_CHANNEL,OFF(mainSlots)+0,1,          0,    CH_COUNT-1, 1, nullptr,                FX_NONE,    false},
   {"main2",      "Dash tile 2",         "Layout",  F_CHANNEL,OFF(mainSlots)+1,1,          0,    CH_COUNT-1, 1, nullptr,                FX_NONE,    false},
   {"main3",      "Dash tile 3",         "Layout",  F_CHANNEL,OFF(mainSlots)+2,1,          0,    CH_COUNT-1, 1, nullptr,                FX_NONE,    false},

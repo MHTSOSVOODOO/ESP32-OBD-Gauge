@@ -146,9 +146,9 @@ The two buttons drive everything, as the encoder does on the C5 build:
 
 | Button | Press | Hold |
 |---|---|---|
-| **NEXT** (GPIO 35) | next page / next item / + | previous page / previous item / − (repeats while held) |
+| **NEXT** (GPIO 35) | next page / next item / + | previous page / previous item / − (in lists and values it repeats while held; pages change once per hold) |
 | **SEL** (BOOT, GPIO 0) | select / open / edit | back (closes a dialog, or goes to the Dash) |
-| **Both together** | action: clear codes (twice), reset a tile's min/max | |
+| **Both together** | action: clear codes (twice), reset a tile's min/max, clear the Perf best times | |
 
 On the Dash and Grid, SEL picks a tile, NEXT moves between tiles, SEL again edits it (NEXT / hold NEXT
 change its channel), hold SEL to leave. The colours default to inverted, as this panel needs; if they look
@@ -160,8 +160,7 @@ wrong, change **Settings → Invert colours**, or **Panel colours → Swap red/b
 | Subaru SSM1 TX / RX | 17 / 13 | header pins → TTL front-end |
 | On board | 18, 19, 5, 16, 23, 4 / 35, 0 | display / buttons |
 
-Bluetooth Classic ELM327 adapters work, as on any classic ESP32. Clearing the Perf page's best times needs
-the web page (the C5's "hold SELECT" is "back" here).
+Bluetooth Classic ELM327 adapters work, as on any classic ESP32.
 
 ### Subaru SSM (1990s Subarus, no ELM327)
 
