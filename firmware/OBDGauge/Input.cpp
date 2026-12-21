@@ -55,7 +55,7 @@ struct Button {
 
 Button s_btn[3] = {
     {PIN_ENC_SW,   KEY_SELECT, KEY_SELECT_LONG, false, 0, false, 0, false, 0},
-    {PIN_BTN_BACK, KEY_BACK,   KEY_BACK_LONG,   false, 0, false, false, 0},
+    {PIN_BTN_BACK, KEY_BACK,   KEY_BACK_LONG,   false, 0, false, 0, false, 0},
     {PIN_BTN_ACT,  KEY_ACTION, KEY_ACTION_LONG, false, 0, false, 0, false, 0},
 };
 
@@ -218,7 +218,7 @@ Key inputPoll() {
             if (!s_next.held && now - s_next.since >= BUTTON_LONG_MS) {
                 s_next.held = true; s_next.repeatAt = now + REPEAT_MS; push(KEY_CCW);
             } else if (s_next.held && (int32_t)(now - s_next.repeatAt) >= 0) {
-                s_next.repeatAt += REPEAT_MS; push(KEY_CCW);
+                s_next.repeatAt = now + REPEAT_MS; push(KEY_CCW_REPEAT);   // no catch-up burst after a slow frame
             }
         }
         if (nR && !s_next.held) push(KEY_CW);

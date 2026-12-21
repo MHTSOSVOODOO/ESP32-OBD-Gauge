@@ -34,6 +34,8 @@ enum Key : uint8_t {
     KEY_SELECT, KEY_SELECT_LONG,
     KEY_BACK, KEY_BACK_LONG,
     KEY_ACTION, KEY_ACTION_LONG,
+    KEY_CCW_REPEAT,   // auto-repeat of a held NEXT (two buttons): pages see it as KEY_CCW,
+                      // but it never changes page (holding to scroll up a list stops at the top)
 };
 
 void inputBegin();

@@ -415,7 +415,10 @@ public:
     }
 
     // Hold BOOT on this page: re-run touch calibration (works without touch).
+    // Boards without touch (the encoder / two-button builds send ACTION here)
+    // have nothing to calibrate, so leave the list alone.
     void onButtonLong() override {
+        if (!HAS_TOUCH) return;
         if (_edit) closeEditor();
         if (_pick) netScanCancel();
         _pick = 0;
