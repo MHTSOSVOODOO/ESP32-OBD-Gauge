@@ -39,7 +39,7 @@ uint8_t  s_miss[CH_COUNT];
 uint32_t s_lastPoll[CH_COUNT];
 bool     s_isCan = false, s_multiOk = false, s_countOk = false;
 bool     s_multiBanned = false;          // multi-PID failed on this link: stays off across reconnects
-uint8_t  s_ecuCount = 1;           // ECUs that answered 0100 -> "expected responses" digit
+uint8_t  s_ecuCount = 1;           // ECUs that answered 0100 (for the "expected responses" digit)
 uint8_t  s_multiFail = 0, s_countStrikes = 0, s_silent = 0;
 int      s_timeouts = 0;
 uint32_t s_lastGood = 0;           // last time any PID decoded
@@ -393,15 +393,19 @@ void pollOnce() {
 
     char req[24] = "01";
     ChannelMask reqMask = 0;
+    uint8_t pids[6];
     for (int k = 0; k < n; ++k) {
         char h[3];
+        pids[k] = kChannels[pick[k]].pid;
         snprintf(h, sizeof h, "%02X", kChannels[pick[k]].pid);
         strlcat(req, h, sizeof req);
         reqMask |= chBit(pick[k]);
     }
     if (s_countOk) {
-        char h[2] = {(char)('0' + s_ecuCount), 0};
-        strlcat(req, h, sizeof req);
+        // Counts lines of data, not ECUs: a multi-PID reply takes several CAN frames.
+        const int lines = elmExpectedLines(pids, n, s_ecuCount);
+        char h[2] = {"0123456789ABCDEF"[lines], 0};
+        if (lines) strlcat(req, h, sizeof req);
     }
 
     CmdResult cr = elmTx(req, ELM_CMD_TIMEOUT_MS);
@@ -585,9 +589,10 @@ void doDtcRead() {
 void doDtcClear() {
 #if HAS_SSM
     if (s_ssmMode) {
-        const bool ssm2 = ssmIsSsm2();
-        bool ok = curState() == OBD_RUNNING && ssm2 && ssmClearMemory();
+        const bool ssm2 = ssmIsSsm2(), up = curState() == OBD_RUNNING;
+        bool ok = up && ssm2 && ssmClearMemory();
         doDtcRead();
+        if (!up) return;                       // doDtcRead() already said "No connection"
         Lock l;
         if (!ssm2) strlcpy(s_dtc.message, "SSM1: clear by battery disconnect", sizeof s_dtc.message);
         else if (!ok) strlcpy(s_dtc.message, "Clear failed", sizeof s_dtc.message);
@@ -840,6 +845,7 @@ const char* obdStateName(ObdState s) {
 
 bool obdChannelSupported(Channel ch) {
     if (ch == CH_GPS_SPEED || ch == CH_GPS_SATS) return HAS_GPS;
+    if (!HAS_SSM && ch >= CH_KNOCK && ch <= CH_ISC) return false;   // SSM-only channels
     if (!s_supportedKnown) return true;
     if (s_ssmMode) {
         ChannelMask sup = s_ssmSup;

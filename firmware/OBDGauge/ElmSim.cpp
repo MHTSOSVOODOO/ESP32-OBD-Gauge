@@ -102,10 +102,12 @@ static int encodePid(uint8_t pid, const SimCar& c, bool cleared, uint8_t* o) {
 
 // Format bytes like an ELM327 with CAF1 on CAN: single frame if <= 7 bytes,
 // otherwise "LLL" + "0:" (6 bytes) + "N:" (7 bytes each, padded).
-static size_t formatCan(const uint8_t* b, int n, bool spaces, char* out, size_t cap) {
+// maxFrames: the "expected responses" digit (0 = none given). Like the real
+// chip, stop after that many lines of data, even in the middle of a message.
+static size_t formatCan(const uint8_t* b, int n, bool spaces, int maxFrames, char* out, size_t cap) {
     size_t w = 0;
     auto put = [&](const char* s) { size_t l = strlen(s); if (w + l < cap) { memcpy(out + w, s, l); w += l; out[w] = 0; } };
-    char tmp[8];
+    char tmp[12];
     auto hexb = [&](uint8_t v, bool lastInLine) {
         snprintf(tmp, sizeof tmp, spaces && !lastInLine ? "%02X " : "%02X", v); put(tmp);
     };
@@ -116,7 +118,7 @@ static size_t formatCan(const uint8_t* b, int n, bool spaces, char* out, size_t 
     }
     snprintf(tmp, sizeof tmp, "%03X\r", n); put(tmp);
     int i = 0, frame = 0;
-    while (i < n) {
+    while (i < n && (maxFrames == 0 || frame < maxFrames)) {
         int take = frame == 0 ? 6 : 7;
         snprintf(tmp, sizeof tmp, spaces ? "%X: " : "%X:", frame & 0xF); put(tmp);
         for (int k = 0; k < take; ++k) {
@@ -166,11 +168,16 @@ size_t ElmSim::handle(const char* cmdIn, uint32_t nowMs, char* out, size_t cap) 
     auto hx = [&](int i) { char t[3] = {cmd[i], cmd[i + 1], 0}; return (uint8_t)strtol(t, nullptr, 16); };
     uint8_t mode = hx(0);
     uint8_t buf[64]; int bn = 0;
+    int maxFrames = 0;
 
     if (mode == 0x01) {
         if (!_connected) { put("SEARCHING...\r"); _connected = true; }
         size_t pidChars = n - 2;
-        if (pidChars % 2) --pidChars;                 // trailing response-count digit
+        if (pidChars % 2) {                           // trailing response-count digit
+            const char d = cmd[n - 1];
+            maxFrames = d <= '9' ? d - '0' : d - 'A' + 10;
+            --pidChars;
+        }
         buf[bn++] = 0x41;
         int got = 0;
         for (size_t i = 2; i < 2 + pidChars && bn < 56; i += 2) {
@@ -198,7 +205,7 @@ size_t ElmSim::handle(const char* cmdIn, uint32_t nowMs, char* out, size_t cap) 
     }
 
     char body[256];
-    formatCan(buf, bn, _spaces, body, sizeof body);
+    formatCan(buf, bn, _spaces, maxFrames, body, sizeof body);
     put(body);
     put("\r>");
     return w;
