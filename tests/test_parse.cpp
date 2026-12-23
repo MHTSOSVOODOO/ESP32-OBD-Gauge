@@ -142,7 +142,7 @@ static void testSimRoundTrip() {
     sim.handle("ATDPN", 0, out, sizeof out);     CHECK(elmParseProtocolNumber(out) == 6);
 
     // Multi-PID at full throttle (t = 12 s)
-    sim.handle("010C0D050B11101", 12000, out, sizeof out);
+    sim.handle("010C0D050B11103", 12000, out, sizeof out);
     elmParse(out, r);
     Collected c; elmForEachPid(r, collect, &c);
     CHECK(c.n == 6);
@@ -526,11 +526,48 @@ static void testShrink916() {
     CHECK(std::fabs(ms - mo) < 0.6);
 }
 
+// Multi-PID requests with the digit the poller sends must come back whole.
+static void testExpectedLines() {
+    const uint8_t one[] = {0x0C}, two[] = {0x0C, 0x0D}, six[] = {0x0C, 0x0D, 0x05, 0x0B, 0x0F, 0x11};
+    CHECK(elmExpectedLines(one, 1, 1) == 1);
+    CHECK(elmExpectedLines(one, 1, 2) == 2);
+    CHECK(elmExpectedLines(two, 2, 1) == 1);             // 41 0C xx xx 0D xx = 6 bytes
+    CHECK(elmExpectedLines(six, 6, 1) == 3);             // 14 bytes = 6 + 7 + 1
+    CHECK(elmExpectedLines(six, 6, 9) == 0);             // doesn't fit one digit
+    const uint8_t all[] = {0x04, 0x05, 0x06, 0x07, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x1F, 0x2F, 0x33, 0x42, 0x44, 0x46, 0x49, 0x5C, 0x5E};
+    const int N = sizeof all;
+    ElmSim sim; char out[600];
+    sim.handle("ATE0", 0, out, sizeof out); sim.handle("ATS0", 0, out, sizeof out); sim.handle("0100", 0, out, sizeof out);
+    int bad = 0;
+    for (int n = 1; n <= 6; ++n) for (int st = 0; st < N; ++st) for (int step = 1; step < N; ++step) {
+        uint8_t p[6]; char req[24] = "01"; bool dup = false;
+        for (int k = 0; k < n; ++k) {
+            p[k] = all[(st + k * step) % N];
+            for (int q = 0; q < k; ++q) dup |= p[q] == p[k];
+            char h[4]; snprintf(h, sizeof h, "%02X", p[k]); strcat(req, h);
+        }
+        if (dup) continue;
+        int lines = elmExpectedLines(p, n, 1);
+        char h[2] = {"0123456789ABCDEF"[lines], 0};
+        strcat(req, h);
+        sim.handle(req, 20000, out, sizeof out);
+        ElmReply r; elmParse(out, r);
+        if (elmForEachPid(r, nullptr, nullptr) != n) ++bad;
+    }
+    CHECK(bad == 0);
+    // what used to go wrong: digit 1 (one ECU) keeps only the first frame
+    sim.handle("010C0D050B0F111", 20000, out, sizeof out);
+    ElmReply r; elmParse(out, r);
+    CHECK(elmForEachPid(r, nullptr, nullptr) == 2);
+    ssm1::MapEntry e[4];
+    CHECK(ssm1::parseMap("rpm:1338:inf,speed:1336:2:nan,coolant:1337:1:-50", e, 4) == 1 && e[0].ch == CH_COOLANT);
+}
+
 int main() {
     testSingle(); testSearchingAndTwoEcus(); testMultiFrameMultiPid(); testStatuses();
     testSupported(); testDtcs(); testMisc(); testPidDecode(); testSimRoundTrip(); testPerf();
     testInterleavedEcus(); testStrayContinuation(); testProtocolWithEcho(); testPerfGaps(); testSimShortCommand();
-    testNmea(); testSsm2(); testSsm1(); testSsm2Extras(); testSsm1Builtin(); testScale43(); testShrink916();
+    testNmea(); testSsm2(); testSsm1(); testSsm2Extras(); testSsm1Builtin(); testScale43(); testShrink916(); testExpectedLines();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

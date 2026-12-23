@@ -5,8 +5,8 @@
  * replies never stall the display. The UI tells it which channels are on
  * screen (obdSetWanted) and it polls only those, fast ones every cycle.
  * On CAN cars it batches up to 6 PIDs per request and appends the ELM327
- * "expected responses" digit, which is several times faster than one PID per
- * request; both fall back automatically if the adapter/ECU doesn't cope.
+ * "expected responses" digit (lines of data, not ECUs), which is several times
+ * faster than one PID per request; both fall back automatically if the adapter/ECU doesn't cope.
  * ---------------------------------------------------------------------------
  */
 #pragma once

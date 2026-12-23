@@ -458,6 +458,9 @@ void uiUnitsChanged() {
 // re-run from Settings, or by holding BOOT on the Settings page.
 void uiCalibrateTouch() {
     if (!gLcd || !gLcd->touch()) return;
+#if PIN_BUZZER >= 0
+    buzzOff(); s_buzzUntil = 0;                  // this blocks the loop: don't leave a beep running
+#endif
     // Started by holding BOOT: wait for it to be let go, or the first
     // corner would read the still-held button as "skip".
     for (uint32_t t0 = millis(); buttonDown() && millis() - t0 < 10000; ) delay(10);
