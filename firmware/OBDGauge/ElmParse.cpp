@@ -138,6 +138,19 @@ int elmForEachPid(const ElmReply& r, PidCallback cb, void* ctx) {
     return found;
 }
 
+int elmExpectedLines(const uint8_t* pids, int n, int ecus) {
+    int bytes = 1;                                           // service byte
+    for (int i = 0; i < n; ++i) {
+        int L = pidDataLen(pids[i]);
+        if (L < 0) return 0;
+        bytes += 1 + L;
+        if (pids[i] >= 0x06 && pids[i] <= 0x09) ++bytes;     // trims may carry a second bank
+    }
+    int lines = bytes <= 7 ? 1 : 1 + (bytes - 6 + 6) / 7;    // first frame 6 bytes, then 7 each
+    lines *= ecus < 1 ? 1 : ecus;
+    return lines <= 15 ? lines : 0;
+}
+
 struct SupCtx { uint8_t base; uint8_t* map; bool hit; };
 
 bool elmSupportedPids(const ElmReply& r, uint8_t base, uint8_t supported[32]) {

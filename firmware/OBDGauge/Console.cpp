@@ -86,8 +86,12 @@ static void exec(String line) {
     else if (cmd == "codes") {
         DtcReport r; obdDtcReport(r);
         Serial.printf("%s%s\n", r.busy ? "busy " : "", r.message);
-        for (int i = 0; i < r.count; ++i) Serial.printf("  %s (%s)\n", r.codes[i].code,
-            r.codes[i].kind == 3 ? "stored" : r.codes[i].kind == 7 ? "pending" : "permanent");
+        for (int i = 0; i < r.count; ++i) {
+            const uint8_t k = r.codes[i].kind;
+            Serial.printf("  %s (%s)\n", r.codes[i].code,
+                k == 0x03 ? "stored" : k == 0x07 ? "pending" : k == DTC_SSM_CURRENT ? "current" :
+                k == DTC_SSM_MEMORIZED ? "memorized" : "permanent");
+        }
     }
     else if (cmd == "cleardtc") { obdClearDtcs(); Serial.println("clearing..."); }
     else if (cmd == "relink") obdRelink();

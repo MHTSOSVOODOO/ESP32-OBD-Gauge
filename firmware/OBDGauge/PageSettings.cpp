@@ -102,7 +102,7 @@ class SettingsPage : public Page {
                     case I_FW:      return String("v" FW_VERSION " ") + BOARD_NAME;
                     case I_STATE:   return String(obdStateName(_st.state)) + (_st.error[0] ? String(String(": ") + _st.error) : String());
                     case I_ELM:     return _st.elm[0] ? String(_st.elm) : String("-");
-                    case I_PROTO:   return _st.protoNum ? String(String(_st.protocol) + (_st.multiPid ? " (fast)" : "")) : String("-");
+                    case I_PROTO:   return _st.protocol[0] ? String(String(_st.protocol) + (_st.multiPid ? " (fast)" : "")) : String("-");
                     case I_WEB:     return webUrl();
                     case I_HOTSPOT: return netApOn() ? netApSsid() : String("off");
                     case I_HEAP:    return String(ESP.getFreeHeap() / 1024) + " KB";

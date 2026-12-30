@@ -53,6 +53,12 @@ int  elmForEachPid(const ElmReply& r, PidCallback cb, void* ctx);
 
 // Merge a "supported PIDs" reply (0100/0120/0140/0160) into a 256-bit map.
 // Returns true if the reply contained the requested range.
+// Lines of data the adapter will print for a service-01 request of these PIDs,
+// for the ELM327's "expected responses" digit. The digit counts lines (CAN
+// frames), not ECUs: too small a number cuts a multi-frame reply short. This
+// is an upper bound (ecus answering, each with everything), which only costs
+// the adapter's normal wait. 0 = doesn't fit one hex digit: leave it out.
+int elmExpectedLines(const uint8_t* pids, int n, int ecus);
 bool elmSupportedPids(const ElmReply& r, uint8_t base, uint8_t supported[32]);
 inline bool pidSupported(const uint8_t supported[32], uint8_t pid) {
     return supported[pid >> 3] & (0x80 >> (pid & 7));

@@ -613,7 +613,7 @@ public:
     void draw(Gc& g) override {
         const ObdStatus& st = uiStatus();
         bool milKnown = _rep.milKnown || st.milKnown;
-        bool milOn = _rep.milKnown ? _rep.milOn : st.milOn;
+        bool milOn = st.milKnown ? st.milOn : _rep.milOn;    // the live status is refreshed every 10 s
         g.fillCircle(16, 31, 8, !milKnown ? col::FAINT : milOn ? col::AMBER : col::GREEN_D);
         g.text(!milKnown ? "MIL unknown" : milOn ? "Check engine ON" : "Check engine off", 30, 23, F_MED,
                milOn ? col::AMBER : col::TEXT);

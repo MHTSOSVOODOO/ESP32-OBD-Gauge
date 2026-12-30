@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <math.h>
 
 namespace ssm2 {
 
@@ -339,6 +340,7 @@ int parseMap(const char* s, MapEntry* out, int cap) {
             offset = strtof(f[3], &e3);
             if (e3 == f[3]) continue;
         }
+        if (!isfinite(scale) || !isfinite(offset)) continue;     // strtof takes "inf" / "nan"
         out[count++] = MapEntry{ch, (uint16_t)addr, scale, offset};
     }
     return count;
